@@ -22,7 +22,7 @@ using Microsoft.Win32;
 [assembly: System.Reflection.AssemblyDescription("Scrobbles Apple Music and iTunes to Last.fm")]
 [assembly: System.Reflection.AssemblyCompany("V")]
 [assembly: System.Reflection.AssemblyCopyright("V, 2026")]
-[assembly: System.Reflection.AssemblyVersion("4.2.0.0")]
+[assembly: System.Reflection.AssemblyVersion("4.2.1.0")]
 
 namespace ITunesScrobbler
 {
@@ -1160,20 +1160,16 @@ namespace ITunesScrobbler
     // Update both with every release (lower case, like the rest of the app).
     static class PatchNotes
     {
-        public const string Summary = "New: a level meter and progress line in the hover popup, smoother history, LED milestone banners.";
+        public const string Summary = "Fix: the hover popup no longer pops up next to your cursor when you're nowhere near the tray icon.";
         public static readonly string[] Lines =
         {
-            "level meter in the hover popup: green, yellow and red blocks that follow apple music's sound (not other apps)",
-            "progress line in the hover popup, with a mark where the song gets scrobbled; it lights up once it's sent",
-            "new scrobbles slide into the history tab",
-            "milestone notifications show the number on an led display",
-            "this note: after each update the app tells you what's new",
+            "fix: the hover popup sometimes appeared at the mouse cursor anywhere on screen; it now only opens over the tray icon",
         };
     }
 
     static class Program
     {
-        public const string Version = "4.2";
+        public const string Version = "4.2.1";
 
         [STAThread]
         static void Main()

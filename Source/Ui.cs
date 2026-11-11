@@ -1082,6 +1082,9 @@ namespace ITunesScrobbler
 
         void IconMoved()
         {
+            // Windows sometimes sends the icon a mouse-move while the cursor is somewhere else entirely.
+            // Only a cursor that's really on the taskbar (or the hidden-icons flyout) counts.
+            if (!InTrayArea(Cursor.Position)) return;
             lastMove = Cursor.Position;
             lastMoveAt = DateTime.UtcNow;
             if (Visible || armed || IsSuppressed()) return;
@@ -1094,6 +1097,7 @@ namespace ITunesScrobbler
         bool StillOverIcon()
         {
             var p = Cursor.Position;
+            if (!InTrayArea(p)) return false;
             if (!iconRect.IsEmpty) { var r = iconRect; r.Inflate(1, 1); return r.Contains(p); }
             // Windows didn't say where the icon is: it sends mouse-move events while the cursor is over it,
             // so "hasn't moved since the last one" or "moved very recently" means it's still there
@@ -1361,6 +1365,32 @@ namespace ITunesScrobbler
         struct RECT { public int Left, Top, Right, Bottom; }
         [DllImport("shell32.dll")]
         static extern int Shell_NotifyIconGetRect(ref NOTIFYICONIDENTIFIER identifier, out RECT iconLocation);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        static extern IntPtr FindWindow(string className, string windowName);
+        [DllImport("user32.dll")]
+        static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+        [DllImport("user32.dll")]
+        static extern bool IsWindowVisible(IntPtr hWnd);
+
+        // the taskbar, and the flyout with the hidden icons (Windows 10, Windows 11)
+        static readonly string[] TrayWindows = { "Shell_TrayWnd", "NotifyIconOverflowWindow", "TopLevelWindowForOverflowXamlIsland" };
+
+        static bool InTrayArea(Point p)
+        {
+            try
+            {
+                foreach (var cls in TrayWindows)
+                {
+                    var h = FindWindow(cls, null);
+                    RECT r;
+                    if (h != IntPtr.Zero && IsWindowVisible(h) && GetWindowRect(h, out r)
+                        && Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom).Contains(p)) return true;
+                }
+                return false;
+            }
+            catch { return true; }   // can't tell: behave as before
+        }
 
         Rectangle FindIconRect()
         {
