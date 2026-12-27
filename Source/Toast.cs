@@ -218,41 +218,5 @@ namespace ITunesScrobbler
             return new[] { new PointF(x, y1 + gap), new PointF(x + t / 2, y1 + t / 2 + gap), new PointF(x + t / 2, y2 - t / 2 - gap),
                            new PointF(x, y2 - gap), new PointF(x - t / 2, y2 - t / 2 - gap), new PointF(x - t / 2, y1 + t / 2 + gap) };
         }
-
-        // Banner image for the "wrap is ready" toast, in the app's green terminal look.
-        // kind: "MONTHLY WRAP" / "YEARLY WRAP"; title: "OCT 2026" / "2026"
-        public static string WrapHero(string key, string kind, string title, string line)
-        {
-            try
-            {
-                Directory.CreateDirectory(CacheDir);
-                string path = Path.Combine(CacheDir, "hero-" + key + ".png");
-                using (var bmp = new Bitmap(728, 360))
-                using (var g = Graphics.FromImage(bmp))
-                {
-                    g.SmoothingMode = SmoothingMode.AntiAlias;
-                    g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-                    var r = new Rectangle(0, 0, bmp.Width, bmp.Height);
-                    using (var b = new LinearGradientBrush(r, Color.FromArgb(10, 22, 14), Color.FromArgb(4, 7, 5), 90f)) g.FillRectangle(b, r);
-                    var green = Color.FromArgb(70, 255, 142);
-                    using (var big = Theme.Mono(58f, FontStyle.Bold))
-                    using (var small = Theme.Mono(17f))
-                    {
-                        string head = "──[ " + kind + " ]──";
-                        using (var dim = new SolidBrush(Color.FromArgb(59, 110, 74))) g.DrawString(head, small, dim, 40, 40);
-                        var size = g.MeasureString(title, big);
-                        float tx = 40, ty = 120;
-                        using (var halo = new SolidBrush(Color.FromArgb(45, green)))
-                            foreach (var d in new[] { new PointF(-3, 0), new PointF(3, 0), new PointF(0, -3), new PointF(0, 3) }) g.DrawString(title, big, halo, tx + d.X, ty + d.Y);
-                        using (var b = new SolidBrush(green)) g.DrawString(title, big, b, tx, ty);
-                        using (var b = new SolidBrush(Color.FromArgb(143, 207, 156))) g.DrawString(line, small, b, 42, ty + size.Height + 12);
-                    }
-                    using (var p = new Pen(Color.FromArgb(60, 0, 0, 0))) for (int y = 0; y < bmp.Height; y += 3) g.DrawLine(p, 0, y, bmp.Width, y);
-                    bmp.Save(path, ImageFormat.Png);
-                }
-                return path;
-            }
-            catch { return null; }
-        }
     }
 }

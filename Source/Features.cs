@@ -145,6 +145,13 @@ namespace ITunesScrobbler
                         nextAttempt = DateTime.UtcNow.AddMinutes(5);
                         return;
                     }
+                    if (ex.Code == LastFmPro.Code)
+                    {
+                        // scrobbling is free for existing keys; if Last.fm ever refuses it, keep the plays instead of dropping them
+                        Diag.Once("scrobble-pro", "Last.fm refuses scrobbles from this API key (" + ex.Message + "). They stay queued.");
+                        nextAttempt = DateTime.UtcNow.AddHours(1);
+                        return;
+                    }
                     if (ex.Transient)
                     {
                         if (!offline) { offline = true; Log.Write("Last.fm unreachable (" + ex.Message + "), keeping scrobbles in the queue until it's back"); }
@@ -202,7 +209,11 @@ namespace ITunesScrobbler
             ThreadPool.QueueUserWorkItem(_ =>
             {
                 try { Check(st); }
-                catch (LastFmException ex) { if (!ex.Transient) Log.Write("Milestone check failed: " + ex.Message); }
+                catch (LastFmException ex)
+                {
+                    if (ex.Code == LastFmPro.Code) CheckLocal(st);
+                    else if (!ex.Transient) Log.Write("Milestone check failed: " + ex.Message);
+                }
                 catch (Exception ex) { Log.Write("Milestone check error: " + ex.Message); }
                 finally { busy = false; }
             });
@@ -210,11 +221,56 @@ namespace ITunesScrobbler
 
         static string N(long n) { return n.ToString("N0", CultureInfo.InvariantCulture); }
 
+        // Without Last.fm Pro: the same milestones, counted from the plays saved on this PC (and named as such).
+        void CheckLocal(Settings st)
+        {
+            var plays = LocalPlays.All();
+            if (st.LocalMilestoneAt < 0 || st.LocalMilestoneAt > plays.Count) { st.LocalMilestoneAt = plays.Count; st.Save(); return; }
+            if (st.LocalMilestoneAt == plays.Count) return;
+            var perArtist = new Dictionary<string, long>();
+            string profile = "https://www.last.fm/user/" + Uri.EscapeDataString(st.UserName);
+            for (int i = 0; i < plays.Count; i++)
+            {
+                var p = plays[i];
+                string a = p.Artist.ToLowerInvariant();
+                long mine; perArtist.TryGetValue(a, out mine);
+                perArtist[a] = ++mine;
+                if (i < st.LocalMilestoneAt) continue;
+
+                long total = i + 1;
+                string cover = Covers.SavedUrl(new Track { Artist = p.Artist, Name = p.Track, Album = p.Album });
+                if (st.ArtistMilestonesEnabled && st.ArtistMilestoneEvery > 0 && mine % st.ArtistMilestoneEvery == 0)
+                {
+                    Log.Write("Artist milestone (this PC): " + p.Artist + " " + N(mine) + " - " + p.Track);
+                    string page = profile + "/library/music/" + Uri.EscapeDataString(p.Artist);
+                    notify(new Toast
+                    {
+                        Title = N(mine) + " " + p.Artist + " scrobbles from this PC", Body = "Number " + N(mine) + " was " + p.Track + (p.Album != "" ? ", from " + p.Album : "") + ".",
+                        Url = page, Image = cover, Attribution = "Artist milestone"
+                    }.Button("Open artist page", page));
+                }
+                if (st.MilestonesEnabled && st.MilestoneEvery > 0 && total % st.MilestoneEvery == 0)
+                {
+                    Log.Write("Milestone reached (this PC): " + N(total) + " - " + p.Artist + " - " + p.Track);
+                    notify(new Toast
+                    {
+                        Title = N(total) + " scrobbles from this PC!", Body = "Number " + N(total) + " was " + p.Artist + " – " + p.Track + ".",
+                        Url = profile, Image = cover, Hero = ToastSender.MilestoneHero(total), Attribution = "Milestone", DismissButton = true
+                    }.Button("View on Last.fm", profile));
+                }
+            }
+            st.LocalMilestoneAt = plays.Count; st.Save();
+        }
+
         void Check(Settings st)
         {
             var api = new LastFm(st.ApiKey, st.ApiSecret);
             try { ArtistMilestones.Check(st, api, notify); }
-            catch (LastFmException ex) { if (!ex.Transient) Log.Write("Artist milestone check failed: " + ex.Message); }
+            catch (LastFmException ex)
+            {
+                if (ex.Code == LastFmPro.Code) throw;   // count this PC's plays instead
+                if (!ex.Transient) Log.Write("Artist milestone check failed: " + ex.Message);
+            }
             if (!st.MilestonesEnabled || st.MilestoneEvery <= 0) return;
             long count = api.GetPlayCount(st.UserName);
             long every = st.MilestoneEvery;

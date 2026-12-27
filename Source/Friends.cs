@@ -124,7 +124,7 @@ namespace ITunesScrobbler
             try { t = api.GetLatestTrack(name); }
             catch (LastFmException ex)
             {
-                if (ex.Transient) throw;
+                if (ex.Transient || ex.Code == LastFmPro.Code) throw;
                 t = null;   // private profile etc.
             }
             lock (gate)
@@ -253,6 +253,7 @@ namespace ITunesScrobbler
             if (!st.IsConfigured || st.UserName == "") { statusLabel.Text = "connect to last.fm in settings first"; statusLabel.ForeColor = Theme.Warn; return; }
             loading = true;
             refreshBtn.Enabled = false;
+            if (all) LastFmPro.Recheck();
             var api = new LastFm(st.ApiKey, st.ApiSecret);
             string me = st.UserName;
             ThreadPool.QueueUserWorkItem(_ =>
@@ -273,6 +274,12 @@ namespace ITunesScrobbler
                     loading = false;
                     SetStatus(fl.Count == 0 ? "you don't follow anyone on last.fm yet"
                         : "updated " + DateTime.Now.ToString("HH:mm") + " \u00b7 listening friends every minute, quiet ones less often", false);
+                }
+                catch (LastFmException ex)
+                {
+                    loading = false;
+                    if (ex.Code == LastFmPro.Code) SetStatus("needs last.fm pro", true);
+                    else SetStatus("couldn't reach last.fm: " + ex.Message.ToLowerInvariant(), true);
                 }
                 catch (Exception ex)
                 {
@@ -326,6 +333,19 @@ namespace ITunesScrobbler
                               .ThenBy(r => r.Info.Name, StringComparer.OrdinalIgnoreCase).ToList();
                 form.SetSummary(now.Count + " listening now · " + all.Count + (all.Count == 1 ? " friend" : " friends"));
                 rows = new List<object>();
+                if (LastFmPro.Needed)
+                {
+                    // a leading space = a plain line of text
+                    form.SetSummary("");
+                    rows.Add("needs last.fm pro");
+                    rows.Add(" since december 2026, last.fm only tells apps what friends are playing");
+                    rows.Add(" when the owner of the api key has last.fm pro.");
+                    rows.Add(" if you have it: press refresh. your friends' pages are free to open on last.fm.");
+                    hot = -1;
+                    Height = rows.Count * HeadH + 8;
+                    Invalidate();
+                    return;
+                }
                 if (now.Count > 0) { rows.Add("listening now"); rows.AddRange(now.Cast<object>()); }
                 else if (form.OnlyNow) rows.Add("nobody's listening right now");
                 if (!form.OnlyNow && rest.Count > 0) { rows.Add("recently"); rows.AddRange(rest.Cast<object>()); }
@@ -378,7 +398,8 @@ namespace ITunesScrobbler
                         var head = rows[i] as string;
                         if (head != null)
                         {
-                            TextRenderer.DrawText(g, Theme.Rule(head, Font, w - 8), Font, new Rectangle(0, y, w, HeadH), Theme.Hi,
+                            bool plain = head.StartsWith(" ");
+                            TextRenderer.DrawText(g, plain ? head.Trim() : Theme.Rule(head, Font, w - 8), Font, new Rectangle(0, y, w, HeadH), plain ? Theme.Text : Theme.Hi,
                                 TextFormatFlags.NoPrefix | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
                             y += HeadH; continue;
                         }

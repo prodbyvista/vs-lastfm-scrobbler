@@ -22,6 +22,8 @@ namespace ITunesScrobbler
         public DateTime FirstDay;
         public List<StatsEntry> Artists = new List<StatsEntry>(), Tracks = new List<StatsEntry>();
         public DateTime Fetched;
+        public bool Local;                 // counted from this PC's plays (no Last.fm Pro)
+        public string MonthLabel = "this month", YearLabel = "this year";
     }
 
     class StatsEntry { public string Name = "", Sub = ""; public int N; public Track Cover; }
@@ -68,8 +70,10 @@ namespace ITunesScrobbler
             Action coverReady = () => { try { if (IsHandleCreated) BeginInvoke((Action)(() => view.Invalidate())); } catch { } };
             Covers.Ready += coverReady;
             FormClosed += (s, e) => { closed = true; Covers.Ready -= coverReady; };
-            if (last != null) { view.Data = last; statusLabel.Text = "updated " + last.Fetched.ToString("HH:mm"); }
+            if (last != null) { view.Data = last; statusLabel.Text = StatusOf(last); }
         }
+
+        static string StatusOf(StatsData d) { return d.Local ? "all scrobbles: needs last.fm pro" : "updated " + d.Fetched.ToString("HH:mm"); }
 
         // opening the tab refreshes when the numbers are more than 5 minutes old
         public override void TabShown()
@@ -84,6 +88,7 @@ namespace ITunesScrobbler
             if (loading) return;
             if (!st.IsConfigured || st.UserName == "") { statusLabel.Text = "connect to last.fm in settings first"; statusLabel.ForeColor = Theme.Warn; return; }
             loading = true;
+            if (user) LastFmPro.Recheck();
             refreshBtn.Enabled = false;
             statusLabel.Text = "counting…"; statusLabel.ForeColor = Theme.Dim;
             var api = new LastFm(st.ApiKey, st.ApiSecret);
@@ -95,7 +100,7 @@ namespace ITunesScrobbler
                 {
                     var d = Build(api, me);
                     last = d;
-                    msg = "updated " + d.Fetched.ToString("HH:mm");
+                    msg = StatusOf(d);
                     if (!closed) try { BeginInvoke((Action)(() => view.Data = d)); } catch { }
                 }
                 catch (Exception ex) { msg = "couldn't reach last.fm: " + ex.Message.ToLowerInvariant(); warn = true; }
@@ -116,8 +121,21 @@ namespace ITunesScrobbler
             var first = today.AddDays(-29);
             var start = monthStart < first ? monthStart : first;
 
-            var all = api.GetScrobbles(user, Unix(start), Unix(now), 80);
             var d = new StatsData { FirstDay = first, Fetched = now };
+            List<Scrobble> all;
+            try { all = api.GetScrobbles(user, Unix(start), Unix(now), 80); }
+            catch (LastFmException ex)
+            {
+                if (ex.Code != LastFmPro.Code) throw;
+                d.Local = true;
+                all = LocalPlays.Between(Unix(start), Unix(now));
+                d.Year = LocalPlays.Between(Unix(yearStart), Unix(now)).Count;
+                // don't call it a whole month / year when the saved plays start later
+                var since = LocalPlays.Since;
+                string label = "since " + since.ToString("d MMM", CultureInfo.InvariantCulture).ToLowerInvariant();
+                if (since > monthStart.AddDays(1)) d.MonthLabel = label;
+                if (since > yearStart.AddDays(1)) d.YearLabel = label;
+            }
             foreach (var s in all)
             {
                 var t = s.Local;
@@ -143,6 +161,7 @@ namespace ITunesScrobbler
                 .Select(g => Entry(g, g.First().Track, g.First().Artist))
                 .OrderByDescending(e => e.N).ThenBy(e => e.Name).Take(5).ToList();
 
+            if (d.Local) return d;
             try { d.Year = api.GetScrobbleCount(user, Unix(yearStart), Unix(now)); } catch (LastFmException ex) { if (ex.Transient) throw; }
             try { d.AllTime = api.GetPlayCount(user); } catch (LastFmException ex) { if (ex.Transient) throw; }
             return d;
@@ -159,6 +178,7 @@ namespace ITunesScrobbler
                 e.Cover = new Track { Artist = s0.Artist, Name = s0.Track, Album = s0.Album };
                 Covers.Remember(e.Cover, s0.Image);
             }
+            else if (list.Count > 0) e.Cover = new Track { Artist = list[0].Artist, Name = list[0].Track, Album = list[0].Album };
             return e;
         }
     }
@@ -205,7 +225,7 @@ namespace ITunesScrobbler
             }
 
             // ---- four tiles
-            string[] labels = { "today", "this week", "this month", "this year" };
+            string[] labels = { "today", "this week", data.MonthLabel, data.YearLabel };
             long[] values = { data.Today, data.Week, data.Month, data.Year };
             int gap = 10, tw = (Width - gap * 3) / 4;
             for (int i = 0; i < 4; i++)
@@ -220,7 +240,7 @@ namespace ITunesScrobbler
 
             // ---- one line of extras
             string streak = data.Streak == 0 ? "no streak right now" : "streak " + (data.StreakCapped ? "30+" : data.Streak.ToString(En)) + (data.Streak == 1 ? " day" : " days");
-            string extras = (data.AllTime > 0 ? "all-time " + N(data.AllTime) + "  ·  " : "") + streak + "  ·  " + data.PerDay.ToString("0", En) + " a day (last 30 days)";
+            string extras = (data.Local ? "plays from this pc  ·  " : "") + (data.AllTime > 0 ? "all-time " + N(data.AllTime) + "  ·  " : "") + streak + "  ·  " + data.PerDay.ToString("0", En) + " a day (last 30 days)";
             TextRenderer.DrawText(g, extras, Font, new Rectangle(0, y, Width, lineH), Theme.Text, one | TextFormatFlags.VerticalCenter);
             y += lineH + 8;
 

@@ -5,10 +5,11 @@ A small Windows tray app that scrobbles what you play in **Apple Music** (the Mi
 - Scrobbles and "now playing", with an offline queue so nothing gets lost
 - Discord Rich Presence ("Listening to Apple Music", with the cover)
 - Notifications for scrobble milestones and when a friend listens to the same artist
-- A friends tab: what the people you follow are listening to right now
+- A friends tab: what the people you follow are listening to right now (needs Last.fm Pro)
 - A stats tab: today, this week, this month, this year, your streak, this week's top artists and tracks
-- Monthly and yearly "wraps" of your listening
 - Black & green terminal look, updates itself from this page
+
+Since December 2026 Last.fm answers lookups only when the owner of the API key has Last.fm Pro. Without it, scrobbling, now playing and Discord work as before, and stats and milestones count the plays from your PC.
 
 ## Install
 
@@ -21,7 +22,7 @@ Needs Windows 10 or 11 and a Last.fm account.
 
 ## Updates
 
-The app checks this repository's releases when it starts (and when you click **check for updates** in Settings). When a new version is out you get a notification, and the tray menu shows **update to vX.Y**. Click it and the app downloads, builds and restarts by itself. Your settings, queued scrobbles and wraps are kept.
+The app checks this repository's releases when it starts (and when you click **check for updates** in Settings). When a new version is out you get a notification, and the tray menu shows **update to vX.Y**. Click it and the app downloads, builds and restarts by itself. Your settings, queued scrobbles and saved plays are kept.
 
 ## Building by hand
 

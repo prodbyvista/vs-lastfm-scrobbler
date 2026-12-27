@@ -22,7 +22,7 @@ using Microsoft.Win32;
 [assembly: System.Reflection.AssemblyDescription("Scrobbles Apple Music and iTunes to Last.fm")]
 [assembly: System.Reflection.AssemblyCompany("V")]
 [assembly: System.Reflection.AssemblyCopyright("V, 2026")]
-[assembly: System.Reflection.AssemblyVersion("4.2.2.0")]
+[assembly: System.Reflection.AssemblyVersion("4.3.0.0")]
 
 namespace ITunesScrobbler
 {
@@ -43,15 +43,13 @@ namespace ITunesScrobbler
         public long ArtistMilestoneEvery = 500;
         public long LastArtistCheck = 0;      // unix time up to which artist milestones were checked
         public bool FriendsEnabled = true;
-        public bool WrapsEnabled = true;
-        public string LastWrapMonth = "";     // yyyy-MM of the last automatic wrap
-        public string LastWrapYear = "";      // yyyy of the last automatic yearly wrap
         public bool VerboseLog = false;       // log every routine event, for troubleshooting
         public bool CheckUpdates = true;      // look for new versions on GitHub
         public string UpdateNotified = "";    // the newest version already announced
+        public long LocalMilestoneAt = -1;    // how many of this PC's plays were checked for milestones (without Last.fm Pro)
         public string LastRunVersion = "";    // the version that ran last (for the "updated to ..." note)
 
-        // Folder layout:  <app>\VsLastfmScrobbler.exe, <app>\Data\ (settings, queue, cache, log), <app>\Wraps\, <app>\Source\
+        // Folder layout:  <app>\VsLastfmScrobbler.exe, <app>\Data\ (settings, queue, cache, log), <app>\Source\
         public static string AppDir { get { return AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\'); } }
         public static string Dir { get { return Path.Combine(AppDir, "Data"); } }
 
@@ -123,13 +121,11 @@ namespace ITunesScrobbler
                     else if (k == "ArtistMilestoneEvery") long.TryParse(v, out st.ArtistMilestoneEvery);
                     else if (k == "LastArtistCheck") long.TryParse(v, out st.LastArtistCheck);
                     else if (k == "FriendsEnabled") st.FriendsEnabled = v == "1";
-                    else if (k == "WrapsEnabled") st.WrapsEnabled = v == "1";
-                    else if (k == "LastWrapMonth") st.LastWrapMonth = v;
-                    else if (k == "LastWrapYear") st.LastWrapYear = v;
                     else if (k == "VerboseLog") st.VerboseLog = v == "1";
                     else if (k == "CheckUpdates") st.CheckUpdates = v == "1";
                     else if (k == "UpdateNotified") st.UpdateNotified = v;
                     else if (k == "LastRunVersion") st.LastRunVersion = v;
+                    else if (k == "LocalMilestoneAt") long.TryParse(v, out st.LocalMilestoneAt);
                 }
             }
             catch (Exception ex) { Log.Write("Settings load failed: " + ex.Message); }
@@ -157,13 +153,11 @@ namespace ITunesScrobbler
                 "ArtistMilestoneEvery=" + ArtistMilestoneEvery,
                 "LastArtistCheck=" + LastArtistCheck,
                 "FriendsEnabled=" + (FriendsEnabled ? "1" : "0"),
-                "WrapsEnabled=" + (WrapsEnabled ? "1" : "0"),
-                "LastWrapMonth=" + LastWrapMonth,
-                "LastWrapYear=" + LastWrapYear,
                 "VerboseLog=" + (VerboseLog ? "1" : "0"),
                 "CheckUpdates=" + (CheckUpdates ? "1" : "0"),
                 "UpdateNotified=" + UpdateNotified,
-                "LastRunVersion=" + LastRunVersion
+                "LastRunVersion=" + LastRunVersion,
+                "LocalMilestoneAt=" + LocalMilestoneAt
             });
         }
     }
@@ -222,6 +216,7 @@ namespace ITunesScrobbler
 
         public XmlDocument Call(string method, Dictionary<string, string> args, bool post)
         {
+            if (LastFmPro.Needed && !LastFmPro.Free(method)) throw new LastFmException(LastFmPro.Code, "Last.fm Pro needed");
             var p = new SortedDictionary<string, string>(StringComparer.Ordinal);
             p["method"] = method;
             p["api_key"] = key;
@@ -266,6 +261,7 @@ namespace ITunesScrobbler
                 var err = doc.SelectSingleNode("/lfm/error") as XmlElement;
                 int code = 0;
                 if (err != null) int.TryParse(err.GetAttribute("code"), out code);
+                if (code == LastFmPro.Code && !LastFmPro.Free(method)) LastFmPro.Refused();
                 throw new LastFmException(code, err != null ? err.InnerText.Trim() : "Unknown Last.fm error");
             }
             return doc;
@@ -367,7 +363,7 @@ namespace ITunesScrobbler
                     catch (LastFmException ex)
                     {
                         if (ex.Transient) throw;
-                        if (ex.Code == 33) { how = "Last.fm wants Pro for lookups"; return null; }
+                        if (ex.Code == LastFmPro.Code) { how = "Last.fm wants Pro for lookups"; return null; }
                         how += "album \"" + artist + " - " + t.Album + "\" not found (" + ex.Message + "); ";
                     }
                 }
@@ -605,7 +601,6 @@ namespace ITunesScrobbler
         public readonly Milestones Milestones;
         public readonly DiscordPresence Discord = new DiscordPresence();
         public readonly FriendWatch Friends;
-        public readonly MonthlyWrap Wraps;
         Track playingNow;                       // what's playing right now (null when paused/stopped)
         public Track NowPlaying { get { return playingNow; } }
         public PlaybackInfo Progress;           // null when nothing plays
@@ -625,7 +620,6 @@ namespace ITunesScrobbler
             settings = s; status = statusCb; balloon = balloonCb;
             Milestones = new Milestones(s, notifyCb);
             Friends = new FriendWatch(s, () => playingNow, notifyCb);
-            Wraps = new MonthlyWrap(s, notifyCb);
             Queue.SessionProblem = SessionProblem;
             Queue.Sent = n => Milestones.Soon();
         }
@@ -655,7 +649,6 @@ namespace ITunesScrobbler
                 Queue.Tick(st);
                 Milestones.Tick();
                 Friends.Tick();
-                Wraps.Tick();
             }
         }
 
@@ -727,7 +720,6 @@ namespace ITunesScrobbler
             {
                 scrobbled = true;
                 Queue.Add(new Pending { Track = current, Timestamp = startedUnix });   // saved to disk first, then sent
-                if (current.Duration > 0) Durations.Set(current.Artist, current.Name, current.Duration);
             }
             SetProgress(st, pos);
         }
@@ -821,7 +813,6 @@ namespace ITunesScrobbler
         readonly System.Windows.Forms.Timer marquee = new System.Windows.Forms.Timer { Interval = 30 };
         int marqueeHold;                 // ticks to wait before (re)starting the scroll
         ContextMenuStrip menu;
-        ToolStripMenuItem lastYearItem;
         readonly ToolStripMenuItem updateItem = new ToolStripMenuItem("  update") { Tag = "update", Visible = false };
         readonly System.Windows.Forms.Timer updateTimer = new System.Windows.Forms.Timer { Interval = 15 * 1000 };   // one look, shortly after start (network up)
         volatile bool updating;
@@ -835,7 +826,7 @@ namespace ITunesScrobbler
             return it;
         }
 
-        // "──[ WRAPS ]────": a section title inside the menu (not clickable)
+        // "──[ APP ]────": a section title inside the menu (not clickable)
         static void Head(ContextMenuStrip menu, string title)
         {
             menu.Items.Add(new ToolStripMenuItem("\u2500\u2500[ " + title.ToUpperInvariant() + " ]" + new string('\u2500', Math.Max(4, 26 - title.Length))) { Enabled = false, Tag = "head" });
@@ -855,6 +846,7 @@ namespace ITunesScrobbler
             st = Settings.Load();
             icon = LoadIcon();
             Covers.Init(() => st);
+            LocalPlays.Load();
             engine = new Engine(() => st, SetStatus, Balloon, Notify);
 
             // dark, terminal-style menu (see DarkMenuRenderer); all labels start with two spaces for the hover ">"
@@ -870,21 +862,6 @@ namespace ITunesScrobbler
             menu.Items.Add(pauseItem);
             Item(menu, "open my last.fm profile", () =>
                 SettingsForm.OpenUrl(st.UserName != "" ? "https://www.last.fm/user/" + Uri.EscapeDataString(st.UserName) : "https://www.last.fm"));
-            Head(menu, "wraps");
-            Item(menu, "make a wrap of this month so far", () =>
-                StartWrap("Monthly wrap", "Making it now. This can take a few minutes the first time.", () => engine.Wraps.MakeNow()));
-            Item(menu, "make a wrap of this year so far", () =>
-                StartWrap("Yearly wrap", "Making it now. A whole year takes a while the first time: every song's length is looked up once.", () => engine.Wraps.MakeYearSoFar()));
-            lastYearItem = Item(menu, "make a wrap of last year", () =>
-            {
-                int year = DateTime.Now.Year - 1;
-                StartWrap("Yearly wrap", "Making your " + year + " wrap now. A whole year takes a while the first time.", () => engine.Wraps.MakeYear(year));
-            });
-            Item(menu, "open wraps shelf", () =>
-            {
-                try { Process.Start(WrapsShelf.Build()); }
-                catch (Exception ex) { Log.Write("Couldn't open the wraps shelf: " + ex.Message); }
-            });
             Head(menu, "app");
             Item(menu, "open folder", () => { try { Process.Start("explorer.exe", "\"" + Settings.AppDir + "\""); } catch { } });
             Item(menu, "friends\u2026", () => ShowTab("friends"));
@@ -897,7 +874,7 @@ namespace ITunesScrobbler
             Item(menu, "exit", ExitThread).Tag = "danger";
 
             // the status line scrolls while the menu is open (only if it's too long to fit)
-            menu.Opening += (s, e) => { hover.HideCard(); UpdateWrapItems(); FitStatusWidth(); };
+            menu.Opening += (s, e) => { hover.HideCard(); FitStatusWidth(); };
             menu.Opened += (s, e) => { menuRenderer.StatusScroll = 0; marqueeHold = 45; marquee.Start(); };
             menu.Closed += (s, e) => marquee.Stop();
             marquee.Tick += (s, e) => ScrollStatus();
@@ -994,22 +971,6 @@ namespace ITunesScrobbler
                         .Button("Open GitHub", Updater.LatestPage));
                 }
             });
-        }
-
-        void StartWrap(string title, string body, Action make)
-        {
-            if (engine.Wraps.Busy) { Notify(new Toast { Title = title, Body = "A wrap is already being made, hang on." }); return; }
-            if (!st.IsConfigured || st.UserName == "") { Notify(new Toast { Title = title, Body = "Connect to Last.fm in Settings first." }); return; }
-            Notify(new Toast { Title = title, Body = body });
-            make();
-        }
-
-        // "make a wrap of 2025" only shows while that year has no finished wrap yet
-        void UpdateWrapItems()
-        {
-            int year = DateTime.Now.Year - 1;
-            lastYearItem.Text = "  make a wrap of " + year;
-            lastYearItem.Visible = !File.Exists(Path.Combine(MonthlyWrap.Folder, year + ".html"));
         }
 
         // The menu sizes itself from the items' text. The status item gets the widest other item's text
@@ -1165,9 +1126,12 @@ namespace ITunesScrobbler
     // Update both with every release (lower case, like the rest of the app).
     static class PatchNotes
     {
-        public const string Summary = "Fixes: covers now match the album you're playing, and the hover popup only opens over the tray icon.";
+        public const string Summary = "Works without Last.fm Pro: stats and milestones count this PC's plays. Wraps are gone; covers and the hover popup are fixed.";
         public static readonly string[] Lines =
         {
+            "last.fm now wants pro for lookups. without it, stats and milestones count the plays from this pc; friends needs pro",
+            "wraps are gone, to focus on scrobbling. the ones you made stay in the wraps folder",
+            "every play is now saved on this pc (data\\plays.txt)",
             "fix: covers (discord, hover popup, history) now show the album you're playing instead of a random search result",
             "fix: the hover popup sometimes appeared at the mouse cursor anywhere on screen; it now only opens over the tray icon",
         };
@@ -1175,7 +1139,7 @@ namespace ITunesScrobbler
 
     static class Program
     {
-        public const string Version = "4.2.2";
+        public const string Version = "4.3";
 
         [STAThread]
         static void Main()

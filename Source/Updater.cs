@@ -1,6 +1,6 @@
 // Updates from GitHub: looks for a newer release of the app, downloads it, puts the new code
 // into Source\ and runs build.bat, which closes the app, builds the new version and starts it.
-// Only Source\, README.txt, Install.bat and LICENSE.txt are replaced: Data\ (settings, queue) and Wraps\ are never touched.
+// Only Source\, README.txt, Install.bat and LICENSE.txt are replaced: Data\ (settings, queue, plays) and an old Wraps\ folder are never touched.
 // C# 5 (built-in Windows compiler).
 
 using System;

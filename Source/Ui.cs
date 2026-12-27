@@ -1,4 +1,4 @@
-// Settings and About windows (black & green, ASCII style), tray icon states, wraps shelf page.
+// Settings and About windows (black & green, ASCII style), tray icon states.
 // C# 5 (built-in Windows compiler).
 
 using System;
@@ -564,7 +564,7 @@ namespace ITunesScrobbler
         readonly TextBox msStep = Box(), artistStep = Box();
         readonly Label stepHint = new Label(), artistHint = new Label();
         readonly AsciiToggle startup = new AsciiToggle(), discordOn = new AsciiToggle(),
-                             msOn = new AsciiToggle(), artistMsOn = new AsciiToggle(), friendsOn = new AsciiToggle(), wrapsOn = new AsciiToggle(),
+                             msOn = new AsciiToggle(), artistMsOn = new AsciiToggle(), friendsOn = new AsciiToggle(),
                              updatesOn = new AsciiToggle();
         string pendingToken;
 
@@ -609,7 +609,6 @@ namespace ITunesScrobbler
             artistStep.TextChanged += (s, e) => UpdateHint();
             UpdateHint();
             Toggle(friendsOn, "a friend is listening to the same artist", st.FriendsEnabled);
-            Toggle(wrapsOn, "monthly & yearly wraps are ready", st.WrapsEnabled);
 
             Section("system");
             Toggle(startup, "start with windows", Startup.IsEnabled);
@@ -681,11 +680,16 @@ namespace ITunesScrobbler
         {
             var en = CultureInfo.InvariantCulture;
             long every = Math.Max(100, ParseStep(msStep.Text, st.MilestoneEvery));
-            stepHint.Text = st.LastMilestone >= 0
+            if (LastFmPro.Needed)
+            {
+                long n = LocalPlays.All().Count;
+                stepHint.Text = "this pc's scrobbles, " + n.ToString("N0", en) + " so far (all of them needs last.fm pro) · next at " + ((n / every + 1) * every).ToString("N0", en);
+            }
+            else stepHint.Text = st.LastMilestone >= 0
                 ? "all your last.fm scrobbles · next at " + ((st.LastMilestone / every + 1) * every).ToString("N0", en)
                 : "all your last.fm scrobbles · next one worked out after the first check";
             long a = Math.Max(10, ParseStep(artistStep.Text, st.ArtistMilestoneEvery));
-            artistHint.Text = "when one artist reaches " + a.ToString("N0", en) + ", " + (a * 2).ToString("N0", en) + ", " + (a * 3).ToString("N0", en) + "… plays";
+            artistHint.Text = "when one artist reaches " + a.ToString("N0", en) + ", " + (a * 2).ToString("N0", en) + ", " + (a * 3).ToString("N0", en) + "… plays" + (LastFmPro.Needed ? " on this pc" : "");
         }
 
         // [ check for updates ]  up to date (v4.1)   ->   [ update to v4.2 ]  v4.2 is out
@@ -759,7 +763,7 @@ namespace ITunesScrobbler
         void SaveKeys()
         {
             string k = keyBox.Text.Trim(), s = secretBox.Text.Trim();
-            if (k != st.ApiKey || s != st.ApiSecret) { st.SessionKey = ""; st.UserName = ""; }   // new key -> new login
+            if (k != st.ApiKey || s != st.ApiSecret) { LastFmPro.Recheck(); st.SessionKey = ""; st.UserName = ""; }   // new key -> new login
             st.ApiKey = k; st.ApiSecret = s;
             st.DiscordEnabled = discordOn.Checked;
             st.DiscordClientId = discordId.Text.Trim();
@@ -768,7 +772,6 @@ namespace ITunesScrobbler
             st.MilestoneEvery = Math.Max(100, ParseStep(msStep.Text, st.MilestoneEvery));
             st.ArtistMilestoneEvery = Math.Max(10, ParseStep(artistStep.Text, st.ArtistMilestoneEvery));
             st.FriendsEnabled = friendsOn.Checked;
-            st.WrapsEnabled = wrapsOn.Checked;
             st.CheckUpdates = updatesOn.Checked;
             st.Save();
         }
@@ -815,7 +818,7 @@ namespace ITunesScrobbler
             Icon = icon;
 
             var logoFont = Theme.Mono(9f, FontStyle.Bold);
-            string logoText = WrapPage.Banner("V'S");
+            string logoText = BlockLetters.Draw("V'S");
             var logo = new Label { Text = logoText, ForeColor = Theme.Hi, Font = logoFont, AutoSize = true, UseMnemonic = false, Left = L, Top = y };
             Controls.Add(logo); y += Theme.Measure("X", logoFont).Height * 5 + 14;
             Text_("v's last.fm scrobbler", Theme.Hi, Theme.Mono(13f, FontStyle.Bold));
@@ -851,7 +854,11 @@ namespace ITunesScrobbler
                 {
                     string text;
                     try { text = new LastFm(st.ApiKey, st.ApiSecret).GetPlayCount(st.UserName).ToString("N0", CultureInfo.InvariantCulture) + " scrobbles"; }
-                    catch { text = "couldn't reach last.fm"; }
+                    catch (Exception ex)
+                    {
+                        var le = ex as LastFmException;
+                        text = le != null && le.Code == LastFmPro.Code ? LocalPlays.All().Count.ToString("N0", CultureInfo.InvariantCulture) + " from this pc (all of them: needs last.fm pro)" : "couldn't reach last.fm";
+                    }
                     try { BeginInvoke((Action)(() => allTime.Text = text)); } catch { }
                 });
             else allTime.Text = "-";
@@ -1477,208 +1484,18 @@ namespace ITunesScrobbler
         }
     }
 
-    // ================================================================ wraps shelf (Wraps\index.html)
-    // One section per year, newest first: the year's wrap as a wide card on top, then its months.
-    static class WrapsShelf
+    // ================================================================ block letters for the About tab (3x5 pixels, each 2 characters wide)
+    static class BlockLetters
     {
-        static string MetaPath { get { return Path.Combine(Settings.Dir, "wraps.txt"); } }
-        public static string IndexPath { get { return Path.Combine(MonthlyWrap.Folder, "index.html"); } }
-        static readonly object Gate = new object();
-        static readonly CultureInfo En = CultureInfo.InvariantCulture;
-
-        // Month = "yyyy-MM", or "yyyy" for a year wrap; Strip = a year's scrobbles per month ("312,280,...")
-        class Meta
+        static readonly Dictionary<char, string[]> Font = new Dictionary<char, string[]>
         {
-            public string File = "", Month = "", TopArtist = "", TopAlbum = "", AlbumArtist = "", Cover = "", Strip = "";
-            public bool Partial; public int Scrobbles;
-            public bool IsYear { get { return Month.Length == 4; } }
-            public string YearKey { get { return Month.Length >= 4 ? Month.Substring(0, 4) : Month; } }
-        }
+            { 'V', new[] { "#.#", "#.#", "#.#", "#.#", ".#." } }, { 'S', new[] { ".##", "#..", ".#.", "..#", "##." } }, { '\'', new[] { "#", "#", ".", ".", "." } },
+        };
 
-        static string Clean(string s) { return (s ?? "").Replace('\t', ' ').Replace('\n', ' ').Replace('\r', ' '); }
-
-        static List<string> ReadLines() { return File.Exists(MetaPath) ? File.ReadAllLines(MetaPath, Encoding.UTF8).ToList() : new List<string>(); }
-
-        // called after each wrap is saved
-        public static void Record(WrapData w, string fileName)
+        public static string Draw(string text)
         {
-            lock (Gate)
-            {
-                try
-                {
-                    var lines = ReadLines();
-                    lines.RemoveAll(l => l.StartsWith(fileName + "\t", StringComparison.OrdinalIgnoreCase));
-                    var al = w.Albums.Count > 0 ? w.Albums[0] : null;
-                    string strip = "";
-                    if (w.Year)
-                    {
-                        var n = new int[12];
-                        foreach (var m in w.Months) if (m.Month.Year == w.From.Year) n[m.Month.Month - 1] = m.N;
-                        strip = string.Join(",", n.Select(x => x.ToString(En)).ToArray());
-                    }
-                    lines.Add(string.Join("\t", new[] { Clean(fileName), w.Year ? w.From.ToString("yyyy", En) : w.From.ToString("yyyy-MM", En), w.Partial ? "1" : "0", w.Scrobbles.ToString(En),
-                        Clean(w.Artists.Count > 0 ? w.Artists[0].Name : ""), Clean(al != null ? al.Name : ""), Clean(al != null ? al.Sub : ""), Clean(al != null ? al.Image : ""), strip }));
-                    File.WriteAllLines(MetaPath, lines.ToArray(), new UTF8Encoding(false));
-                }
-                catch (Exception ex) { Log.Write("Wraps shelf: couldn't save details: " + ex.Message); }
-            }
+            return string.Join("\n", Enumerable.Range(0, 5).Select(row =>
+                string.Join("  ", text.Select(ch => string.Concat(Font[ch][row].Select(px => px == '#' ? "\u2588\u2588" : "  ")))).TrimEnd()));
         }
-
-        // a "so far" wrap that's been replaced by the finished one
-        public static void Forget(string fileName)
-        {
-            lock (Gate)
-            {
-                try
-                {
-                    var lines = ReadLines();
-                    if (lines.RemoveAll(l => l.StartsWith(fileName + "\t", StringComparison.OrdinalIgnoreCase)) > 0)
-                        File.WriteAllLines(MetaPath, lines.ToArray(), new UTF8Encoding(false));
-                }
-                catch { }
-            }
-        }
-
-        static Dictionary<string, Meta> ReadMeta()
-        {
-            var d = new Dictionary<string, Meta>(StringComparer.OrdinalIgnoreCase);
-            try
-            {
-                foreach (var line in ReadLines())
-                {
-                    var f = line.Split('\t');
-                    if (f.Length < 8) continue;
-                    int n; int.TryParse(f[3], out n);
-                    d[f[0]] = new Meta { File = f[0], Month = f[1], Partial = f[2] == "1", Scrobbles = n, TopArtist = f[4], TopAlbum = f[5], AlbumArtist = f[6], Cover = f[7], Strip = f.Length > 8 ? f[8] : "" };
-                }
-            }
-            catch { }
-            return d;
-        }
-
-        static string E(string s) { return WebUtility.HtmlEncode(s ?? ""); }
-
-        // builds Wraps\index.html from the wrap files that exist
-        public static string Build()
-        {
-            lock (Gate)
-            {
-                Directory.CreateDirectory(MonthlyWrap.Folder);
-                var meta = ReadMeta();
-                var tapes = new List<Meta>();
-                foreach (var path in Directory.GetFiles(MonthlyWrap.Folder, "*.html"))
-                {
-                    string name = Path.GetFileName(path);
-                    if (name.Equals("index.html", StringComparison.OrdinalIgnoreCase)) continue;
-                    Meta m;
-                    if (!meta.TryGetValue(name, out m))
-                    {
-                        // no details saved (made by an old version): work it out from the file name
-                        string stem = Path.GetFileNameWithoutExtension(name);
-                        int sp = stem.IndexOf(' ');
-                        m = new Meta { File = name, Month = sp > 0 ? stem.Substring(0, sp) : stem, Partial = name.Contains("so far") };
-                    }
-                    tapes.Add(m);
-                }
-                int months = tapes.Count(t => !t.IsYear), years = tapes.Count(t => t.IsYear);
-
-                var h = new StringBuilder();
-                h.Append("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>wraps · shelf</title>");
-                h.Append("<style>").Append(WrapPage.Css).Append(ShelfCss).Append("</style></head><body><main>");
-                h.Append("<header><div class=\"prompt mono\">~$ ls ./wraps<span class=\"cursor\">█</span></div>");
-                h.Append("<pre class=\"banner\" aria-label=\"Wraps\">").Append(WrapPage.Banner("WRAPS")).Append("</pre>");
-                h.Append("<div class=\"period mono\">").Append(months).Append(months == 1 ? " month" : " months");
-                if (years > 0) h.Append(" · ").Append(years).Append(years == 1 ? " year" : " years");
-                h.Append(" · pick one</div></header>");
-
-                if (tapes.Count == 0) h.Append("<section class=\"card shelfempty mono\">no wraps yet. tray menu &gt; \"make a wrap of this month so far\"</section>");
-                int thisYear = DateTime.Now.Year;
-                foreach (var yg in tapes.GroupBy(t => t.YearKey).OrderByDescending(g => g.Key, StringComparer.Ordinal))
-                {
-                    int y;
-                    bool isNum = int.TryParse(yg.Key, out y);
-                    h.Append("<h2 class=\"yearhead mono\"><span class=\"muted\">──[</span> ").Append(E(yg.Key)).Append(" <span class=\"muted\">]</span><i></i></h2>");
-                    h.Append("<div class=\"shelf\">");
-                    var yearTapes = yg.Where(t => t.IsYear).OrderBy(t => t.Partial).ToList();
-                    if (yearTapes.Count > 0) YearCard(h, yearTapes[0]);
-                    else if (isNum && y < thisYear)
-                        h.Append("<div class=\"card yearmissing mono\">no wrap of ").Append(y).Append(" as a whole yet · tray menu &gt; \"make a wrap of ").Append(y).Append("\"</div>");
-                    else if (isNum && y == thisYear)
-                        h.Append("<div class=\"card yearmissing mono\">your ").Append(y).Append(" wrap arrives on 1 january · want a peek? tray menu &gt; \"make a wrap of this year so far\"</div>");
-                    foreach (var mt in yg.Where(t => !t.IsYear).OrderByDescending(t => t.Month, StringComparer.Ordinal).ThenBy(t => t.Partial))
-                        MonthCard(h, mt);
-                    h.Append("</div>");
-                }
-                h.Append("<footer class=\"mono\">// updated ").Append(E(DateTime.Now.ToString("d MMM yyyy HH:mm", En).ToLowerInvariant())).Append(" by v's last.fm scrobbler</footer></main></body></html>");
-                File.WriteAllText(IndexPath, h.ToString(), new UTF8Encoding(false));
-                return IndexPath;
-            }
-        }
-
-        static void Cover(StringBuilder h, Meta t, string fallback)
-        {
-            if (!string.IsNullOrEmpty(t.Cover)) h.Append("<img class=\"wcover\" src=\"").Append(E(t.Cover)).Append("\" alt=\"\" loading=\"lazy\" referrerpolicy=\"no-referrer\">");
-            else h.Append("<div class=\"wcover ph mono\">").Append(E(fallback)).Append("</div>");
-        }
-
-        static void MonthCard(StringBuilder h, Meta t)
-        {
-            DateTime dt;
-            bool ok = DateTime.TryParseExact(t.Month, "yyyy-MM", En, DateTimeStyles.None, out dt);
-            string title = ok ? dt.ToString("MMMM", En).ToLowerInvariant() : t.Month;
-            h.Append("<a class=\"card wrapcard\" href=\"").Append(E(Uri.EscapeDataString(t.File))).Append("\">");
-            Cover(h, t, title.Length > 0 ? title.Substring(0, 1).ToUpperInvariant() : "?");
-            h.Append("<div class=\"wtext\"><div class=\"label mono\">// ").Append(E(t.Month)).Append(t.Partial ? " · so far" : "").Append("</div>");
-            h.Append("<div class=\"wtitle\">").Append(E(title)).Append("</div>");
-            if (t.Scrobbles > 0) h.Append("<div class=\"mono hi\">").Append(t.Scrobbles.ToString("N0", En)).Append(" scrobbles</div>");
-            if (t.TopArtist != "") h.Append("<div class=\"s\">#1 ").Append(E(t.TopArtist)).Append("</div>");
-            h.Append("<div class=\"wopen mono\">&gt; open</div></div></a>");
-        }
-
-        // the year's wrap: full width, bigger, with a little bar per month
-        static void YearCard(StringBuilder h, Meta t)
-        {
-            h.Append("<a class=\"card wrapcard yearcard\" href=\"").Append(E(Uri.EscapeDataString(t.File))).Append("\">");
-            Cover(h, t, t.Month);
-            h.Append("<div class=\"wtext\"><div class=\"label mono\">// the whole year").Append(t.Partial ? " · so far" : "").Append("</div>");
-            h.Append("<div class=\"wtitle\">").Append(E(t.Month)).Append("</div>");
-            if (t.Scrobbles > 0) h.Append("<div class=\"mono hi\">").Append(t.Scrobbles.ToString("N0", En)).Append(" scrobbles</div>");
-            if (t.TopArtist != "") h.Append("<div class=\"s\">#1 ").Append(E(t.TopArtist)).Append("</div>");
-            var counts = (t.Strip ?? "").Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries).Select(x => { int v; int.TryParse(x, out v); return v; }).ToList();
-            if (counts.Count == 12 && counts.Max() > 0)
-            {
-                int max = counts.Max();
-                string[] names = { "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec" };
-                h.Append("<div class=\"ystrip\" aria-hidden=\"true\">");
-                for (int i = 0; i < 12; i++)
-                    h.Append("<b title=\"").Append(names[i]).Append(": ").Append(counts[i].ToString("N0", En)).Append("\" style=\"height:")
-                     .Append((counts[i] * 100.0 / max).ToString("0.#", En)).Append("%\"></b>");
-                h.Append("</div>");
-            }
-            h.Append("<div class=\"wopen mono\">&gt; open</div></div></a>");
-        }
-
-        const string ShelfCss = @"
-.shelf{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:14px}
-.wrapcard{display:flex;gap:16px;align-items:center;padding:14px;text-decoration:none;color:var(--text);transition:border-color .12s,transform .12s}
-.wrapcard:hover{border-color:var(--hi);transform:translateY(-2px)}
-.wcover{width:110px;height:110px;border-radius:8px;object-fit:cover;flex:none;box-shadow:0 0 0 1px var(--line)}
-.wcover.ph{display:flex;align-items:center;justify-content:center;background:var(--faint);color:var(--hi);font-size:44px;font-weight:700}
-.wtext{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1}
-.wtitle{font-size:24px;font-weight:700;letter-spacing:-.5px}
-.wopen{margin-top:6px;color:var(--muted);font-size:13px}
-.wrapcard:hover .wopen{color:var(--hi)}
-.shelfempty{padding:20px;color:var(--muted)}
-.yearhead{display:flex;align-items:center;gap:10px;font-size:16px;font-weight:600;color:var(--hi);margin:28px 0 12px}
-.yearhead i{flex:1;height:1px;background:var(--line)}
-.yearcard{grid-column:1/-1;padding:18px;gap:22px;border-color:#245a3b;background:linear-gradient(180deg,#0e1c13,var(--card))}
-.yearcard .wcover{width:150px;height:150px}
-.yearcard .wcover.ph{font-size:38px}
-.yearcard .wtitle{font-size:44px;letter-spacing:-1px}
-.ystrip{display:flex;align-items:flex-end;gap:3px;height:44px;margin-top:8px;max-width:360px}
-.ystrip b{flex:1;min-height:2px;border-radius:2px 2px 0 0;background:repeating-linear-gradient(to top,var(--bar) 0 3px,rgba(47,191,104,.55) 3px 4px)}
-.yearmissing{grid-column:1/-1;padding:14px 16px;color:var(--muted);font-size:13px;border-style:dashed}
-@media (max-width:640px){.yearcard{flex-direction:column;align-items:flex-start}.yearcard .wtitle{font-size:34px}}
-";
     }
 }

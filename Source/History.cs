@@ -86,7 +86,11 @@ namespace ITunesScrobbler
         }
 
         public static void Queued(Pending p) { Set(p, "queued", ""); }
-        public static void Sent(Pending p) { Set(p, "sent", ""); }
+        public static void Sent(Pending p)
+        {
+            Set(p, "sent", "");
+            LocalPlays.Add(new HistoryEntry { Timestamp = p.Timestamp, Status = "sent", Artist = p.Track.Artist, Track = p.Track.Name, Album = p.Track.Album, Duration = p.Track.Duration });
+        }
         public static void Refused(Pending p, string reason) { Set(p, "refused", reason); }
 
         public static List<HistoryEntry> Recent(int n)
@@ -149,6 +153,13 @@ namespace ITunesScrobbler
         {
             string url;
             lock (gate) { LoadMap(); return urls.TryGetValue(Key(t), out url) && IsLastFm(url) ? url : null; }
+        }
+
+        // the saved cover address for this album, wherever it came from; null if there's none
+        public static string SavedUrl(Track t)
+        {
+            string url;
+            lock (gate) { LoadMap(); return urls.TryGetValue(Key(t), out url) && !url.StartsWith("-") ? url : null; }
         }
 
         // one cover per album (per song when there's no album); same cleanup as scrobbling uses
@@ -607,7 +618,7 @@ namespace ITunesScrobbler
                 g.SmoothingMode = oldMode;
             }
 
-            // the album cover, or the artist's first letter while it loads / when there's none (like the wraps)
+            // the album cover, or the artist's first letter while it loads / when there's none
             void DrawCover(Graphics g, HistoryEntry e, Rectangle r)
             {
                 var img = Covers.Thumb(e);
@@ -709,7 +720,7 @@ namespace ITunesScrobbler
             if (msg.StartsWith("· ")) return 4;                                                         // verbose
             if (m.Contains("failed") || m.Contains("error") || m.Contains("refused") || m.Contains("rejected") || m.StartsWith("dropped")) return 2;
             if (m.Contains("unreachable") || m.Contains("couldn't") || m.Contains("unavailable") || m.Contains("not found") || m.Contains("didn't")) return 1;
-            if (m.StartsWith("milestone") || m.StartsWith("artist milestone") || m.StartsWith("friend match") || m.StartsWith("wrap saved")) return 3;
+            if (m.StartsWith("milestone") || m.StartsWith("artist milestone") || m.StartsWith("friend match")) return 3;
             return 0;
         }
 

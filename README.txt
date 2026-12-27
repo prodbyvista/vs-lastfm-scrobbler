@@ -12,7 +12,11 @@ It also shows:
     listening to the same artist as you
   - what your Last.fm friends are listening to
   - your stats: today, this week, this month, this year, your streak
-  - a monthly and a yearly "wrap" of your listening, like Spotify Wrapped
+
+  Some of this needs Last.fm Pro. Since December 2026 Last.fm only
+  answers lookups when the owner of the API key has it. Without Pro:
+  scrobbling, now playing and Discord work as always, stats and
+  milestones count the plays from this PC, and the friends tab is off.
 
 
 ---------------------------------------------------------------------
@@ -83,7 +87,7 @@ It also shows:
   Everything is in the tray icon:
     - Rest the mouse on it: what's playing, with the album cover,
       a level meter and how far into the song you are.
-    - Right-click it: the menu (pause, friends, wraps, history,
+    - Right-click it: the menu (pause, friends, stats, history,
       settings, ...).
     - Double-click it: Settings.
 
@@ -98,10 +102,6 @@ It also shows:
   when the internet is back (Last.fm accepts them up to 14 days late).
 
   Menu items:
-    wraps .............. make a wrap of this month / this year so far,
-                         or open the shelf with all of them. They're
-                         also made automatically on the 1st of each
-                         month and on 1 January.
     app ................ opens the app window. It has a tab for each:
         friends ........ what your Last.fm friends are listening to
         stats .......... today / week / month / year, the last 30 days,
@@ -136,7 +136,6 @@ It also shows:
   Data\                       your settings, saved scrobbles, log
                               (your key and login are encrypted, only
                               your Windows account can read them)
-  Wraps\                      your wraps; open index.html to see them all
   README.txt                  this file
   LICENSE.txt                 MIT license: free to use, change and share,
                               as long as the copyright notice stays
@@ -150,7 +149,7 @@ It also shows:
   get a notification, and the tray menu shows "update to v..." at the
   top. Click it: the app downloads the new version, closes, builds it
   and starts again (about a minute). Settings, saved scrobbles and
-  wraps stay. You can switch the check at startup off in Settings.
+  plays stay. You can switch the check at startup off in Settings.
 
   By hand: download the newest zip from
       https://github.com/prodbyvista/vs-lastfm-scrobbler/releases
