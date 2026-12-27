@@ -4,8 +4,7 @@ A small Windows tray app that scrobbles what you play in **Apple Music** (the Mi
 
 - Scrobbles and "now playing", with an offline queue so nothing gets lost
 - Discord Rich Presence ("Listening to Apple Music", with the cover)
-- Notifications for scrobble milestones and when a friend listens to the same artist
-- A friends tab: what the people you follow are listening to right now (needs Last.fm Pro)
+- Notifications for scrobble milestones
 - A stats tab: today, this week, this month, this year, your streak, this week's top artists and tracks
 - Black & green terminal look, updates itself from this page
 

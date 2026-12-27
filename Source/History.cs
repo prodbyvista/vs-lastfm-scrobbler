@@ -234,7 +234,7 @@ namespace ITunesScrobbler
         // the thumbnail for a history row; null while it's on its way (Ready fires) or when there's none
         public static Image Thumb(HistoryEntry e) { return ThumbFor(TrackOf(e)); }
 
-        // same for any song (the hover card's now playing, the friends window)
+        // same for any song (the hover card's now playing)
         public static Image ThumbFor(Track track)
         {
             if (track == null) return null;
@@ -720,7 +720,7 @@ namespace ITunesScrobbler
             if (msg.StartsWith("· ")) return 4;                                                         // verbose
             if (m.Contains("failed") || m.Contains("error") || m.Contains("refused") || m.Contains("rejected") || m.StartsWith("dropped")) return 2;
             if (m.Contains("unreachable") || m.Contains("couldn't") || m.Contains("unavailable") || m.Contains("not found") || m.Contains("didn't")) return 1;
-            if (m.StartsWith("milestone") || m.StartsWith("artist milestone") || m.StartsWith("friend match")) return 3;
+            if (m.StartsWith("milestone") || m.StartsWith("artist milestone")) return 3;
             return 0;
         }
 

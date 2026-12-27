@@ -27,7 +27,7 @@ namespace ITunesScrobbler
         public static void Refused()
         {
             System.Threading.Interlocked.Exchange(ref until, DateTime.UtcNow.AddHours(6).Ticks);
-            Diag.Once("lastfm-pro", "Last.fm only answers lookups for API keys with Last.fm Pro. Scrobbling still works. Friends are off; stats and milestones count the plays from this PC.");
+            Diag.Once("lastfm-pro", "Last.fm only answers lookups for API keys with Last.fm Pro. Scrobbling still works; stats and milestones count the plays from this PC.");
         }
 
         // ask Last.fm again right away (refresh buttons, a new API key)

@@ -8,15 +8,12 @@ in Apple Music (or iTunes) to your Last.fm profile.
 It also shows:
   - what you're playing on your Last.fm profile ("now playing")
   - what you're playing on Discord (optional)
-  - notifications for scrobble milestones, and when a friend is
-    listening to the same artist as you
-  - what your Last.fm friends are listening to
+  - notifications for scrobble milestones
   - your stats: today, this week, this month, this year, your streak
 
-  Some of this needs Last.fm Pro. Since December 2026 Last.fm only
-  answers lookups when the owner of the API key has it. Without Pro:
-  scrobbling, now playing and Discord work as always, stats and
-  milestones count the plays from this PC, and the friends tab is off.
+  You don't need Last.fm Pro. Since December 2026 Last.fm only answers
+  lookups when the owner of the API key has it, so without Pro the
+  stats and milestones count the plays from this PC.
 
 
 ---------------------------------------------------------------------
@@ -87,7 +84,7 @@ It also shows:
   Everything is in the tray icon:
     - Rest the mouse on it: what's playing, with the album cover,
       a level meter and how far into the song you are.
-    - Right-click it: the menu (pause, friends, stats, history,
+    - Right-click it: the menu (pause, stats, history,
       settings, ...).
     - Double-click it: Settings.
 
@@ -103,7 +100,6 @@ It also shows:
 
   Menu items:
     app ................ opens the app window. It has a tab for each:
-        friends ........ what your Last.fm friends are listening to
         stats .......... today / week / month / year, the last 30 days,
                          this week's top artists and tracks
         history ........ your last 50 scrobbles and whether they arrived

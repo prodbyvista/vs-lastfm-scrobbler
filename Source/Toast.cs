@@ -20,7 +20,7 @@ namespace ITunesScrobbler
     class Toast
     {
         public string Title = "", Body = "", Attribution, Url, Image, Hero;
-        public bool CircleImage, DismissButton;
+        public bool DismissButton;
         public readonly List<KeyValuePair<string, string>> Buttons = new List<KeyValuePair<string, string>>();
         public Toast Button(string label, string target) { if (!string.IsNullOrEmpty(target)) Buttons.Add(new KeyValuePair<string, string>(label, target)); return this; }
     }
@@ -97,7 +97,7 @@ namespace ITunesScrobbler
                 if (!string.IsNullOrEmpty(t.Body)) x.Append("<text>").Append(X(t.Body)).Append("</text>");
                 if (!string.IsNullOrEmpty(t.Attribution)) x.Append("<text placement=\"attribution\">").Append(X(t.Attribution)).Append("</text>");
                 string img = LocalImage(t.Image);
-                if (img != null) x.Append("<image placement=\"appLogoOverride\" src=\"").Append(X(img)).Append('"').Append(t.CircleImage ? " hint-crop=\"circle\"" : "").Append("/>");
+                if (img != null) x.Append("<image placement=\"appLogoOverride\" src=\"").Append(X(img)).Append("\"/>");
                 string hero = LocalImage(t.Hero);
                 if (hero != null) x.Append("<image placement=\"hero\" src=\"").Append(X(hero)).Append("\"/>");
                 x.Append("</binding></visual>");

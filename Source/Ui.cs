@@ -402,11 +402,11 @@ namespace ITunesScrobbler
     }
 
     // ================================================================ the app window: one window, a tab per page
-    // The pages (friends, history, log, settings, about) are the AsciiForms, placed inside as tabs.
+    // The pages (stats, history, log, settings, about) are the AsciiForms, placed inside as tabs.
     // A page is made the first time its tab is opened. The window keeps its width; its height follows the page.
     class AppWindow : Form
     {
-        public static readonly string[] Tabs = { "friends", "stats", "history", "log", "settings", "about" };
+        public static readonly string[] Tabs = { "stats", "history", "log", "settings", "about" };
         readonly Dictionary<string, Func<AsciiForm>> make;
         readonly Dictionary<string, AsciiForm> pages = new Dictionary<string, AsciiForm>();
         readonly TabStrip strip;
@@ -480,7 +480,7 @@ namespace ITunesScrobbler
         }
     }
 
-    // "[ friends ]  history  log  settings  about" with a rule underneath
+    // "[ stats ]  history  log  settings  about" with a rule underneath
     class TabStrip : Control
     {
         public event Action<string> Selected;
@@ -564,7 +564,7 @@ namespace ITunesScrobbler
         readonly TextBox msStep = Box(), artistStep = Box();
         readonly Label stepHint = new Label(), artistHint = new Label();
         readonly AsciiToggle startup = new AsciiToggle(), discordOn = new AsciiToggle(),
-                             msOn = new AsciiToggle(), artistMsOn = new AsciiToggle(), friendsOn = new AsciiToggle(),
+                             msOn = new AsciiToggle(), artistMsOn = new AsciiToggle(),
                              updatesOn = new AsciiToggle();
         string pendingToken;
 
@@ -608,7 +608,6 @@ namespace ITunesScrobbler
             msStep.TextChanged += (s, e) => UpdateHint();
             artistStep.TextChanged += (s, e) => UpdateHint();
             UpdateHint();
-            Toggle(friendsOn, "a friend is listening to the same artist", st.FriendsEnabled);
 
             Section("system");
             Toggle(startup, "start with windows", Startup.IsEnabled);
@@ -771,7 +770,6 @@ namespace ITunesScrobbler
             st.ArtistMilestonesEnabled = artistMsOn.Checked;
             st.MilestoneEvery = Math.Max(100, ParseStep(msStep.Text, st.MilestoneEvery));
             st.ArtistMilestoneEvery = Math.Max(10, ParseStep(artistStep.Text, st.ArtistMilestoneEvery));
-            st.FriendsEnabled = friendsOn.Checked;
             st.CheckUpdates = updatesOn.Checked;
             st.Save();
         }

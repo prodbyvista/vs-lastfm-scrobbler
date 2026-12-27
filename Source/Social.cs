@@ -1,4 +1,4 @@
-// Friends listening to the same artist, artist milestones.
+// Reading scrobbles from Last.fm (needs Last.fm Pro) and artist milestones.
 // C# 5 (built-in Windows compiler).
 
 using System;
@@ -23,29 +23,6 @@ namespace ITunesScrobbler
     // ================================================================ extra Last.fm calls
     partial class LastFm
     {
-        public List<string> GetFriends(string user)
-        {
-            var list = new List<string>();
-            for (int page = 1; page <= 4; page++)
-            {
-                var d = Call("user.getFriends", new Dictionary<string, string> { { "user", user }, { "limit", "50" }, { "page", page.ToString() } }, false);
-                foreach (XmlNode n in d.SelectNodes("/lfm/friends/user/name")) list.Add(n.InnerText.Trim());
-                var fr = d.SelectSingleNode("/lfm/friends") as XmlElement;
-                int pages;
-                if (fr == null || !int.TryParse(fr.GetAttribute("totalPages"), out pages) || page >= pages) break;
-            }
-            return list;
-        }
-
-        // What a user is scrobbling right now, or null.
-        public Track GetNowPlaying(string user)
-        {
-            var d = Call("user.getRecentTracks", new Dictionary<string, string> { { "user", user }, { "limit", "1" } }, false);
-            var tr = d.SelectSingleNode("/lfm/recenttracks/track[@nowplaying='true']");
-            if (tr == null) return null;
-            return new Track { Artist = tr.SelectSingleNode("artist").InnerText.Trim(), Name = tr.SelectSingleNode("name").InnerText.Trim() };
-        }
-
         // Scrobbles between two unix times (inclusive), oldest first.
         public List<Scrobble> GetScrobbles(string user, long from, long to, int maxPages)
         {
@@ -93,15 +70,6 @@ namespace ITunesScrobbler
             return n;
         }
 
-        // a user's profile picture (large), null if they have none
-        public string GetUserImage(string user)
-        {
-            var d = Call("user.getInfo", new Dictionary<string, string> { { "user", user } }, false);
-            var n = d.SelectSingleNode("/lfm/user/image[@size='extralarge']") ?? d.SelectSingleNode("/lfm/user/image[@size='large']");
-            string u = n != null ? n.InnerText.Trim() : "";
-            return u == "" || u.Contains("2a96cbd8b46e442fc41c2b86b821562f") ? null : u;
-        }
-
         public long GetArtistPlayCount(string artist, string user)
         {
             try { return ArtistPlayCount(artist, user, false); }
@@ -124,65 +92,6 @@ namespace ITunesScrobbler
             return c;
         }
 
-    }
-
-    // ================================================================ friends listening to the same artist
-    class FriendWatch
-    {
-        readonly Func<Settings> settings;
-        readonly Func<Track> nowPlaying;
-        readonly Action<Toast> notify;
-        DateTime nextCheck = DateTime.UtcNow.AddSeconds(30);
-        readonly Dictionary<string, DateTime> lastNotified = new Dictionary<string, DateTime>();
-        volatile bool busy;
-
-        public FriendWatch(Func<Settings> s, Func<Track> np, Action<Toast> n) { settings = s; nowPlaying = np; notify = n; }
-
-        public void Tick()
-        {
-            var st = settings();
-            if (busy || !st.FriendsEnabled || !st.IsConfigured || st.UserName == "" || DateTime.UtcNow < nextCheck || LastFmPro.Needed) return;
-            var t = nowPlaying();
-            if (t == null) return;
-            nextCheck = DateTime.UtcNow.AddMinutes(3);
-            busy = true;
-            ThreadPool.QueueUserWorkItem(_ =>
-            {
-                try { Check(st, t); }
-                catch (LastFmException ex) { if (!ex.Transient && ex.Code != LastFmPro.Code) Log.Write("Friends check failed: " + ex.Message); }
-                catch (Exception ex) { Log.Write("Friends check error: " + ex.Message); }
-                finally { busy = false; }
-            });
-        }
-
-        static string Norm(string s) { return (s ?? "").Trim().ToLowerInvariant(); }
-
-        void Check(Settings st, Track mine)
-        {
-            var api = new LastFm(st.ApiKey, st.ApiSecret);
-            foreach (var f in FriendFeed.List(api, st.UserName, false).Take(FriendFeed.Max))
-            {
-                // only ask Last.fm about friends that are due (see FriendFeed); the rest use what's known
-                FriendTrack theirs;
-                if (FriendFeed.Due(f.Name)) { Thread.Sleep(250); theirs = FriendFeed.Check(api, f.Name); }
-                else theirs = FriendFeed.Latest(f.Name);
-                if (theirs == null || !theirs.NowPlaying || Norm(theirs.Artist) != Norm(mine.Artist)) continue;
-
-                string key = Norm(f.Name) + "|" + Norm(mine.Artist);
-                DateTime last;
-                if (lastNotified.TryGetValue(key, out last) && DateTime.UtcNow - last < TimeSpan.FromHours(3)) continue;
-                lastNotified[key] = DateTime.UtcNow;
-
-                bool sameSong = Norm(theirs.Name) == Norm(mine.Name);
-                string title = f.Name + " is listening to " + theirs.Artist + " too";
-                string body = sameSong ? "Even the same song: " + theirs.Name + "." : "They're on " + theirs.Name + " right now.";
-                Log.Write("Friend match: " + f.Name + " - " + theirs.Artist + " - " + theirs.Name);
-                string profile = "https://www.last.fm/user/" + Uri.EscapeDataString(f.Name);
-                string avatar = null;
-                try { avatar = api.GetUserImage(f.Name); } catch { }
-                notify(new Toast { Title = title, Body = body, Url = profile, Image = avatar, CircleImage = true, Attribution = "Friend on Last.fm" }.Button("Open profile", profile));
-            }
-        }
     }
 
     // ================================================================ artist milestones

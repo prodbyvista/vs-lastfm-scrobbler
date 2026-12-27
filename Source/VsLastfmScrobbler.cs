@@ -42,7 +42,6 @@ namespace ITunesScrobbler
         public bool ArtistMilestonesEnabled = true;
         public long ArtistMilestoneEvery = 500;
         public long LastArtistCheck = 0;      // unix time up to which artist milestones were checked
-        public bool FriendsEnabled = true;
         public bool VerboseLog = false;       // log every routine event, for troubleshooting
         public bool CheckUpdates = true;      // look for new versions on GitHub
         public string UpdateNotified = "";    // the newest version already announced
@@ -120,7 +119,6 @@ namespace ITunesScrobbler
                     else if (k == "ArtistMilestonesEnabled") st.ArtistMilestonesEnabled = v == "1";
                     else if (k == "ArtistMilestoneEvery") long.TryParse(v, out st.ArtistMilestoneEvery);
                     else if (k == "LastArtistCheck") long.TryParse(v, out st.LastArtistCheck);
-                    else if (k == "FriendsEnabled") st.FriendsEnabled = v == "1";
                     else if (k == "VerboseLog") st.VerboseLog = v == "1";
                     else if (k == "CheckUpdates") st.CheckUpdates = v == "1";
                     else if (k == "UpdateNotified") st.UpdateNotified = v;
@@ -152,7 +150,6 @@ namespace ITunesScrobbler
                 "ArtistMilestonesEnabled=" + (ArtistMilestonesEnabled ? "1" : "0"),
                 "ArtistMilestoneEvery=" + ArtistMilestoneEvery,
                 "LastArtistCheck=" + LastArtistCheck,
-                "FriendsEnabled=" + (FriendsEnabled ? "1" : "0"),
                 "VerboseLog=" + (VerboseLog ? "1" : "0"),
                 "CheckUpdates=" + (CheckUpdates ? "1" : "0"),
                 "UpdateNotified=" + UpdateNotified,
@@ -600,7 +597,6 @@ namespace ITunesScrobbler
         public readonly ScrobbleQueue Queue = new ScrobbleQueue();
         public readonly Milestones Milestones;
         public readonly DiscordPresence Discord = new DiscordPresence();
-        public readonly FriendWatch Friends;
         Track playingNow;                       // what's playing right now (null when paused/stopped)
         public Track NowPlaying { get { return playingNow; } }
         public PlaybackInfo Progress;           // null when nothing plays
@@ -619,7 +615,6 @@ namespace ITunesScrobbler
         {
             settings = s; status = statusCb; balloon = balloonCb;
             Milestones = new Milestones(s, notifyCb);
-            Friends = new FriendWatch(s, () => playingNow, notifyCb);
             Queue.SessionProblem = SessionProblem;
             Queue.Sent = n => Milestones.Soon();
         }
@@ -648,7 +643,6 @@ namespace ITunesScrobbler
             {
                 Queue.Tick(st);
                 Milestones.Tick();
-                Friends.Tick();
             }
         }
 
@@ -864,7 +858,6 @@ namespace ITunesScrobbler
                 SettingsForm.OpenUrl(st.UserName != "" ? "https://www.last.fm/user/" + Uri.EscapeDataString(st.UserName) : "https://www.last.fm"));
             Head(menu, "app");
             Item(menu, "open folder", () => { try { Process.Start("explorer.exe", "\"" + Settings.AppDir + "\""); } catch { } });
-            Item(menu, "friends\u2026", () => ShowTab("friends"));
             Item(menu, "stats\u2026", () => ShowTab("stats"));
             Item(menu, "scrobble history\u2026", () => ShowTab("history"));
             Item(menu, "log\u2026", () => ShowTab("log"));
@@ -1006,7 +999,7 @@ namespace ITunesScrobbler
             catch { return SystemIcons.Application; }
         }
 
-        // ---- the app window: friends, history, log, settings and about are tabs in one window
+        // ---- the app window: stats, history, log, settings and about are tabs in one window
         AppWindow appWin;
 
         void ShowTab(string name)
@@ -1020,7 +1013,6 @@ namespace ITunesScrobbler
             }
             var pages = new Dictionary<string, Func<AsciiForm>>
             {
-                { "friends", () => new FriendsForm(st, icon) },
                 { "stats", () => new StatsForm(st, icon) },
                 { "history", () => new HistoryForm(st, icon, h => engine.Queue.Add(new Pending
                     {
@@ -1126,11 +1118,11 @@ namespace ITunesScrobbler
     // Update both with every release (lower case, like the rest of the app).
     static class PatchNotes
     {
-        public const string Summary = "Works without Last.fm Pro: stats and milestones count this PC's plays. Wraps are gone; covers and the hover popup are fixed.";
+        public const string Summary = "Works without Last.fm Pro: stats and milestones count this PC's plays. Wraps and friends are gone; covers and the hover popup are fixed.";
         public static readonly string[] Lines =
         {
-            "last.fm now wants pro for lookups. without it, stats and milestones count the plays from this pc; friends needs pro",
-            "wraps are gone, to focus on scrobbling. the ones you made stay in the wraps folder",
+            "last.fm now wants pro for lookups. without it, stats and milestones count the plays from this pc",
+            "wraps and the friends tab are gone, to focus on scrobbling. the wraps you made stay in the wraps folder",
             "every play is now saved on this pc (data\\plays.txt)",
             "fix: covers (discord, hover popup, history) now show the album you're playing instead of a random search result",
             "fix: the hover popup sometimes appeared at the mouse cursor anywhere on screen; it now only opens over the tray icon",
