@@ -199,6 +199,15 @@ namespace ITunesScrobbler
             return x;
         }
 
+        // where the lit part of a text starts, and how wide it is (letters have some empty space around them)
+        public static Rectangle Lit(string s, int scale)
+        {
+            int l = 0, r = 0;
+            if (s != "" && Letters.Has(s[0])) { int bits = 0; foreach (var b in Letters.Letter(s[0])) bits |= b; while (l < 8 && bits != 0 && (bits & (0x80 >> l)) == 0) l++; }
+            if (s != "" && Letters.Has(s[s.Length - 1])) { int bits = 0; foreach (var b in Letters.Letter(s[s.Length - 1])) bits |= b; while (r < 8 && bits != 0 && (bits & (1 << r)) == 0) r++; }
+            return new Rectangle(l * scale, 0, Width(s, scale) - (l + r) * scale, PixelFont.H * scale);
+        }
+
         public static int Width(string s, int scale = 1)
         {
             int w = 0;

@@ -107,16 +107,25 @@ namespace ITunesScrobbler
 
         void DrawNumbers(CrtG g)
         {
-            if (data == null) { g.Text(waiting, 23, 45, Crt.Dim); return; }
+            if (data == null) { g.Text(waiting, 17, 45, Crt.Dim); return; }
             string[] labels = { "today", "this week", data.MonthLabel, data.YearLabel };
             long[] values = { data.Today, data.Week, data.Month, data.Year };
-            const int w = (Wd - 34) / 4;
+            // The first block starts at the left edge, the last one ends at the right edge (the same 17 pixels the other
+            // boxes have), and the gaps between them are equal. Measured from what's lit, not from the letters' boxes.
+            var texts = new string[4]; var scales = new int[4]; var wide = new int[4];
             for (int i = 0; i < 4; i++)
             {
-                string n = N(values[i]);
-                int scale = Crt.Width(n, 4) <= w - 14 ? 4 : Crt.Width(n, 3) <= w - 14 ? 3 : 2;
-                g.Text(n, 23 + i * w, 9 + 12 * (4 - scale), Crt.Hi, scale, 16 * scale);   // smaller numbers stand on the same line
-                g.Text(labels[i], 23 + i * w, 69, Crt.Dim);
+                texts[i] = N(values[i]);
+                scales[i] = Crt.Width(texts[i], 4) <= 171 ? 4 : Crt.Width(texts[i], 3) <= 171 ? 3 : 2;
+                wide[i] = Math.Max(Crt.Lit(texts[i], scales[i]).Width, Crt.Lit(labels[i], 1).Width);
+            }
+            double gap = (Wd - 17 * 2 - wide.Sum()) / 3.0, x = 17;
+            for (int i = 0; i < 4; i++)
+            {
+                int left = (int)Math.Round(x);
+                g.Text(texts[i], left - Crt.Lit(texts[i], scales[i]).X, 9 + 12 * (4 - scales[i]), Crt.Hi, scales[i], 16 * scales[i]);   // smaller numbers stand on the same line
+                g.Text(labels[i], left - Crt.Lit(labels[i], 1).X, 69, Crt.Dim);
+                x += wide[i] + gap;
             }
         }
 
