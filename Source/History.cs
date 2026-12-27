@@ -401,7 +401,7 @@ namespace ITunesScrobbler
             open.Click += (s, e) => SettingsForm.OpenUrl(ProfileUrl(st, "/library"));
             resendBtn = new VButton("Resend refused") { Visible = false };
             Put(resendBtn, open.Left - 8 - resendBtn.Width, 547);
-            resendBtn.Click += (s, e) => { foreach (var h in History.Recent(200).Where(h => h.Status == "refused").ToList()) resend(h); list.Refill(); };
+            resendBtn.Click += (s, e) => { foreach (var h in History.Recent(200).Where(x2 => x2.Status == "refused").ToList()) resend(h); list.Refill(); };
             ClientSize = new Size(Wd, 573);
 
             Action changed = () => { try { BeginInvoke((Action)(() => list.Refill())); } catch { } };
