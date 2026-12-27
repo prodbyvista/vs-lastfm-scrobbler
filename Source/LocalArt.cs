@@ -54,7 +54,7 @@ namespace ITunesScrobbler
             {
                 Covers.SetLocal(t, data);
                 byte[] jpg = Jpeg(data, 512);
-                lock (gate) { if (jpegs.Count > 30) jpegs.Clear(); jpegs[k] = jpg; }
+                lock (gate) { if (jpegs.Count > 8) jpegs.Clear(); jpegs[k] = jpg; }
                 Diag.Once("local-art", "Covers: using the pictures Apple Music shows");
                 var a = Arrived; if (a != null) a(t);
             }

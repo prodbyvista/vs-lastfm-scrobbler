@@ -462,15 +462,27 @@ namespace ITunesScrobbler
         // Which method produced the last successful read ("iTunes", "Windows media controls")
         public static string Source = "";
 
+        static Process itunes;                          // once found, only this one is watched
+        static DateTime nextScan = DateTime.MinValue;
+
+        // Going through every process on the PC is the most expensive part of a poll, so that happens every
+        // 15 seconds at most. (iTunes has to be running before its COM interface is used, or Windows would start it.)
         static bool ITunesProcessRunning()
         {
-            foreach (var p in Process.GetProcesses())
+            if (itunes != null)
             {
-                try { if (p.ProcessName.Equals("iTunes", StringComparison.OrdinalIgnoreCase)) return true; }
-                catch { }
-                finally { p.Dispose(); }
+                try { if (!itunes.HasExited) return true; } catch { }
+                itunes.Dispose(); itunes = null; nextScan = DateTime.MinValue;
             }
-            return false;
+            if (DateTime.UtcNow < nextScan) return false;
+            nextScan = DateTime.UtcNow.AddSeconds(15);
+            foreach (var p in Process.GetProcessesByName("iTunes"))
+            {
+                bool ok = false;
+                try { ok = itunes == null && !p.HasExited; } catch { }
+                if (ok) itunes = p; else p.Dispose();
+            }
+            return itunes != null;
         }
 
         // Returns false when no supported player is running / reachable.
@@ -638,26 +650,44 @@ namespace ITunesScrobbler
             return n > 0 ? " (" + n + " queued)" : "";
         }
 
-        public void Tick()
+        volatile bool reading;
+        DateTime lastPlaying = DateTime.UtcNow, nextRead = DateTime.MinValue;
+
+        // The player is asked on a worker thread (it can take a moment to answer, and the popup's meter and the
+        // windows shouldn't stutter meanwhile); 'ui' runs the rest on the UI thread again.
+        public void Tick(Action<Action> ui)
         {
-            var st = settings();
-            try { PlaybackTick(st); }
-            finally
+            var now = DateTime.UtcNow;
+            // nothing played for 5 minutes: every other poll is enough
+            if (reading || now < nextRead) return;
+            nextRead = now - lastPlaying > TimeSpan.FromMinutes(5) ? now.AddSeconds(8) : DateTime.MinValue;
+            reading = true;
+            ThreadPool.QueueUserWorkItem(_ =>
             {
-                Queue.Tick(st);
-                Milestones.Tick();
-            }
+                Track t = null; int state = 0, pos = 0; bool ok = false;
+                try { ok = ITunesReader.TryRead(out t, out state, out pos); }
+                catch (Exception ex) { Diag.Once("read:" + ex.GetType().Name, "Reading the player failed: " + ex.Message); }
+                try
+                {
+                    ui(() =>
+                    {
+                        reading = false;
+                        var st = settings();
+                        try { PlaybackTick(st, ok, t, state, pos); }
+                        catch (Exception ex) { Log.Write("Tick error: " + ex); }
+                        finally { Queue.Tick(st); Milestones.Tick(); }
+                    });
+                }
+                catch { reading = false; }   // the app is closing
+            });
         }
 
-        void PlaybackTick(Settings st)
+        void PlaybackTick(Settings st, bool ok, Track t, int state, int pos)
         {
             var nowUtc = DateTime.UtcNow;
             double dt = (nowUtc - lastTick).TotalSeconds;
             lastTick = nowUtc;
             if (dt > 15) dt = 15;   // PC slept, etc.
-
-            Track t; int state, pos;
-            bool ok = ITunesReader.TryRead(out t, out state, out pos);
 
             if (!ok || t == null || state != ITunesReader.StatePlaying)
             {
@@ -666,7 +696,7 @@ namespace ITunesScrobbler
                 Discord.Update(st, null, false, 0);
                 if (!ok)
                 {
-                    if (!notFoundLogged) { notFoundLogged = true; Diag.WriteReport(); }   // explain why, once
+                    if (!notFoundLogged) { notFoundLogged = true; ThreadPool.QueueUserWorkItem(_ => { try { Diag.WriteReport(); } catch { } }); }   // explain why, once
                     status("No player found (iTunes / Apple Music)" + Queued()); ResetCurrent();
                 }
                 else status((current != null ? "Paused: " + current : "Not playing") + Queued());
@@ -674,6 +704,7 @@ namespace ITunesScrobbler
             }
 
             notFoundLogged = false;
+            lastPlaying = nowUtc;
             if (t.Artist == "" || t.Name == "") { status("Playing (no artist/title tag)"); Discord.Update(st, null, false, 0); return; }
 
             bool newTrack = current == null || current.Id != t.Id;
@@ -894,7 +925,8 @@ namespace ITunesScrobbler
             Updater.InstallRequested = () => { try { invoker.BeginInvoke((Action)InstallUpdate); } catch { } };
 
             timer.Interval = 5000;
-            timer.Tick += (s, e) => { try { engine.Tick(); } catch (Exception ex) { Log.Write("Tick error: " + ex); } };
+            timer.Tick += (s, e) => engine.Tick(a => invoker.BeginInvoke(a));
+            LastFmPro.CheckOnce(st);
             timer.Start();
 
             Log.Write("Started v" + Program.Version + " (folder: " + Settings.AppDir + ")");
@@ -1128,6 +1160,7 @@ namespace ITunesScrobbler
             "last.fm now wants pro for lookups. without it, stats and milestones count the plays from this pc",
             "wraps and the friends tab are gone, to focus on scrobbling. the wraps you made stay in the wraps folder",
             "every play is now saved on this pc (data\\plays.txt)",
+            "lighter: last.fm pro is checked once per start, the player is read in the background, and less work while idle",
             "the hover popup and history show the cover apple music shows, so your own albums have one too",
             "new in settings: upload covers discord can't find (off by default, makes a public link on catbox.moe)",
             "fix: covers (discord, hover popup, history) now show the album you're playing instead of a random search result",

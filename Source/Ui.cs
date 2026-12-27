@@ -30,15 +30,18 @@ namespace ITunesScrobbler
         public static readonly Color Warn = Color.FromArgb(255, 176, 64);
         public static readonly Color Bad = Color.FromArgb(255, 99, 84);
 
+        static string monoName;   // the first of these that's installed, looked up once
+
         public static Font Mono(float size, FontStyle style = FontStyle.Regular)
         {
-            foreach (var name in new[] { "Cascadia Mono", "Consolas", "Lucida Console" })
+            if (monoName == null)
             {
-                var f = new Font(name, size, style);
-                if (f.Name == name) return f;
-                f.Dispose();
+                string found = FontFamily.GenericMonospace.Name;
+                foreach (var name in new[] { "Cascadia Mono", "Consolas", "Lucida Console" })
+                    using (var f = new Font(name, 10f)) if (f.Name == name) { found = name; break; }
+                monoName = found;
             }
-            return new Font(FontFamily.GenericMonospace, size, style);
+            return new Font(monoName, size, style);
         }
 
         [DllImport("dwmapi.dll")]
@@ -764,7 +767,7 @@ namespace ITunesScrobbler
         void SaveKeys()
         {
             string k = keyBox.Text.Trim(), s = secretBox.Text.Trim();
-            if (k != st.ApiKey || s != st.ApiSecret) { LastFmPro.Recheck(); st.SessionKey = ""; st.UserName = ""; }   // new key -> new login
+            if (k != st.ApiKey || s != st.ApiSecret) { LastFmPro.NewKey(); st.SessionKey = ""; st.UserName = ""; }   // new key -> new login
             st.ApiKey = k; st.ApiSecret = s;
             st.DiscordEnabled = discordOn.Checked;
             st.UploadCovers = uploadOn.Checked;

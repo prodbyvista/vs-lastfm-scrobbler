@@ -271,6 +271,7 @@ namespace ITunesScrobbler
                         using (var fs = File.OpenRead(file)) using (var tmp = Image.FromStream(fs)) img = new Bitmap(tmp);   // copy: don't keep the file locked
                     }
                     catch { img = null; }
+                    if (thumbs.Count > 120) thumbs.Clear();   // they're on disk: no need to keep every cover ever shown in memory
                     thumbs[k] = img;
                     return img;
                 }

@@ -197,15 +197,18 @@ namespace ITunesScrobbler
         public Milestones(Func<Settings> s, Action<Toast> notifyCb) { settings = s; notify = notifyCb; }
 
         // after one of our own scrobbles, check sooner
-        public void Soon() { var t = DateTime.UtcNow.AddSeconds(15); if (t < nextCheck) nextCheck = t; }
+        volatile bool fresh = true;   // something new was scrobbled since the last check (true at start: catch up once)
+        public void Soon() { fresh = true; var t = DateTime.UtcNow.AddSeconds(15); if (t < nextCheck) nextCheck = t; }
 
         public void Tick()
         {
             var st = settings();
             if (busy || !st.IsConfigured || st.UserName == "" || DateTime.UtcNow < nextCheck) return;
+            if (LastFmPro.Needed && !fresh) return;   // this PC's count only changes when this PC scrobbles
             if (!(st.MilestonesEnabled && st.MilestoneEvery > 0) && !(st.ArtistMilestonesEnabled && st.ArtistMilestoneEvery > 0)) return;
             nextCheck = DateTime.UtcNow.AddMinutes(3);
             busy = true;
+            fresh = false;
             ThreadPool.QueueUserWorkItem(_ =>
             {
                 try { Check(st); }

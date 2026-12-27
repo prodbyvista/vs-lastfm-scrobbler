@@ -11,27 +11,34 @@ using System.Text;
 
 namespace ITunesScrobbler
 {
-    // Remembers that Last.fm refused a lookup (error 33), so the app doesn't keep asking.
+    // Asked once, shortly after the app starts. Without Pro nothing that needs it is tried again until the next start
+    // (or a new API key).
     static class LastFmPro
     {
-        public const int Code = 33;
-        static long until;   // UTC ticks; one lookup is tried again after 6 hours, in case the key's owner got Pro
+        public const int Code = 33;   // Last.fm's "Pro Required"
+        static volatile bool needed;
 
-        public static bool Needed { get { return DateTime.UtcNow.Ticks < System.Threading.Interlocked.Read(ref until); } }
+        public static bool Needed { get { return needed; } }
 
         public static bool Free(string method)
         {
             return method.StartsWith("auth.", StringComparison.Ordinal) || method == "track.scrobble" || method == "track.updateNowPlaying";
         }
 
-        public static void Refused()
+        // One cheap lookup. If Last.fm can't be reached, the first lookup that gets through decides instead.
+        public static void CheckOnce(Settings st)
         {
-            System.Threading.Interlocked.Exchange(ref until, DateTime.UtcNow.AddHours(6).Ticks);
-            Diag.Once("lastfm-pro", "Last.fm only answers lookups for API keys with Last.fm Pro. Scrobbling still works; stats and milestones count the plays from this PC.");
+            if (!st.IsConfigured || st.UserName == "") return;
+            System.Threading.ThreadPool.QueueUserWorkItem(_ => { try { new LastFm(st.ApiKey, st.ApiSecret).GetPlayCount(st.UserName); } catch { } });
         }
 
-        // ask Last.fm again right away (refresh buttons, a new API key)
-        public static void Recheck() { System.Threading.Interlocked.Exchange(ref until, 0); }
+        public static void Refused()
+        {
+            needed = true;
+            Diag.Once("lastfm-pro", "No Last.fm Pro for this API key: lookups are off until the next start. Scrobbling works as always; stats and milestones count the plays from this PC.");
+        }
+
+        public static void NewKey() { needed = false; }
     }
 
     static class LocalPlays

@@ -88,7 +88,6 @@ namespace ITunesScrobbler
             if (loading) return;
             if (!st.IsConfigured || st.UserName == "") { statusLabel.Text = "connect to last.fm in settings first"; statusLabel.ForeColor = Theme.Warn; return; }
             loading = true;
-            if (user) LastFmPro.Recheck();
             refreshBtn.Enabled = false;
             statusLabel.Text = "counting…"; statusLabel.ForeColor = Theme.Dim;
             var api = new LastFm(st.ApiKey, st.ApiSecret);
