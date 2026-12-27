@@ -611,7 +611,8 @@ namespace ITunesScrobbler
 
         void DrawStatus(Graphics g, ToolStripItem item)
         {
-            var r = new Rectangle(5, 4, item.Width - 10, item.Height - 8);
+            int w = item.Owner != null ? Math.Min(item.Width, item.Owner.Width - item.Bounds.X - 1) : item.Width;   // never past the menu's edge
+            var r = new Rectangle(5, 4, w - 10, item.Height - 8);
             string now = Line1 + "\n" + Line2 + "\n" + StatusScroll + LineColor;
             if (screen == null || screen.Width != r.Width || screen.Height != r.Height)
             {

@@ -835,7 +835,7 @@ namespace ITunesScrobbler
     class TrayApp : ApplicationContext
     {
         readonly NotifyIcon tray = new NotifyIcon();
-        readonly ToolStripMenuItem statusItem = new ToolStripMenuItem("starting") { Enabled = false, AutoSize = false, Tag = "status" };
+        readonly ToolStripMenuItem statusItem = new ToolStripMenuItem("starting") { Enabled = false, Tag = "status" };
         readonly ToolStripMenuItem pauseItem = new ToolStripMenuItem();
         readonly VMenuRenderer menuRenderer = new VMenuRenderer();
         readonly System.Windows.Forms.Timer marquee = new System.Windows.Forms.Timer { Interval = 30 };
@@ -873,7 +873,12 @@ namespace ITunesScrobbler
 
             menu = new ContextMenuStrip { Renderer = menuRenderer, ShowImageMargin = false, ShowCheckMargin = false, Font = Theme.Ui(), Padding = new Padding(1, 1, 1, 4) };
             menuRenderer.Line1 = "starting";
-            statusItem.Size = new Size(234, 64);
+            // Windows sizes the menu from its items' texts. This one is never shown (the renderer draws the screen
+            // instead), it only makes the menu wide enough; the padding makes the item high enough.
+            string wide = "n";
+            while (Theme.Width(wide, menu.Font) < 190) wide += "n";
+            statusItem.Text = wide;
+            statusItem.Padding = new Padding(0, 23, 0, 22);
             menu.Items.Add(statusItem);
             updateItem.Padding = pauseItem.Padding = new Padding(0, 4, 0, 4);
             updateItem.Click += (s, e) => InstallUpdate();
@@ -890,12 +895,7 @@ namespace ITunesScrobbler
             Item(menu, "Exit", ExitThread);
 
             // the lines at the top scroll while the menu is open (only if they're too long to fit)
-            menu.Opening += (s, e) =>
-            {
-                hover.HideCard();
-                statusItem.Width = 234; menu.PerformLayout();   // the screen is as wide as the menu turns out to be
-                statusItem.Width = Math.Max(234, menu.DisplayRectangle.Width);
-            };
+            menu.Opening += (s, e) => hover.HideCard();
             menu.Opened += (s, e) => { menuRenderer.StatusScroll = 0; marquee.Start(); };
             menu.Closed += (s, e) => { marquee.Stop(); menuRenderer.Forget(); };
             marquee.Tick += (s, e) => { if (menuRenderer.StatusOverflows) { menuRenderer.StatusScroll++; statusItem.Invalidate(); } };
