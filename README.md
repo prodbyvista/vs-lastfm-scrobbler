@@ -8,7 +8,8 @@ A small Windows tray app that scrobbles what you play in **Apple Music** (the Mi
 - Discord Rich Presence ("Listening to Apple Music", with the cover)
 - Notifications for scrobble milestones
 - A stats tab: today, this week, this month, this year, your streak, this week's top artists and tracks
-- Looks like an old game menu with glowing green monitor screens, updates itself from this page
+- The look is inspired by the menus of old Valve games, mainly Counter-Strike 1.6 and Counter-Strike: Source, and by old green CRT monitors (this is a fan-made look, the app has nothing to do with Valve)
+- Updates itself from this page
 
 <p align="center"><img src="docs/stats.png" width="832" alt="The Stats tab"></p>
 <p align="center"><img src="docs/popup.png" alt="The popup when the mouse rests on the tray icon"></p>

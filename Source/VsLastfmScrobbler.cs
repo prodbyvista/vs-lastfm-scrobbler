@@ -1186,7 +1186,7 @@ namespace ITunesScrobbler
         public const string Summary = "New look, works without Last.fm Pro again, lots of fixes. Wraps and friends are gone.";
         public static readonly string[] Lines =
         {
-            "new look, based on old game menus and green monitors",
+            "new look, inspired by the menus of counter-strike 1.6 and source, and old green monitors",
             "you can select and copy text now",
             "works without last.fm pro again (stats only count plays from this pc)",
             "covers come straight from apple music now",
