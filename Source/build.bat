@@ -43,7 +43,7 @@ if not exist icon.ico (
   echo  WARNING: Source\icon.ico is missing - building without the Last.fm icon.
   set ICONOPT=
 )
-set SOURCES=VsLastfmScrobbler.cs SmtcReader.cs Features.cs Social.cs Ui.cs Toast.cs History.cs Stats.cs Updater.cs AudioMeter.cs LocalPlays.cs
+set SOURCES=VsLastfmScrobbler.cs SmtcReader.cs Features.cs Social.cs Ui.cs Toast.cs History.cs Stats.cs Updater.cs AudioMeter.cs LocalPlays.cs LocalArt.cs
 set COMMON=/nologo /target:winexe /platform:anycpu /optimize+ !ICONOPT! /out:"%EXE%" /r:System.dll /r:System.Core.dll /r:Microsoft.CSharp.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Xml.dll /r:System.Security.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll
 
 rem --- what the Windows media controls reader (Apple Music support) needs
@@ -61,9 +61,15 @@ set SMTCREFS=/r:"%WINMD%\Windows.Foundation.winmd" /r:"%WINMD%\Windows.Media.win
 if defined SYSRUNTIME set SMTCREFS=!SMTCREFS! /r:"!SYSRUNTIME!"
 
 echo  Building with iTunes + Apple Music support...
-"%CSC%" %COMMON% /define:SMTC !SMTCREFS! %SOURCES% > build_log.txt 2>&1
+"%CSC%" %COMMON% /define:SMTC;SMTCART !SMTCREFS! /r:"%WINMD%\Windows.Storage.winmd" %SOURCES% > build_log.txt 2>&1
 if not errorlevel 1 (
   echo    OK.
+  goto run
+)
+rem --- the same without reading Apple Music's cover pictures
+"%CSC%" %COMMON% /define:SMTC !SMTCREFS! %SOURCES% >> build_log.txt 2>&1
+if not errorlevel 1 (
+  echo    OK ^(without Apple Music's own covers, details in Source\build_log.txt^).
   goto run
 )
 

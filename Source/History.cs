@@ -148,11 +148,30 @@ namespace ITunesScrobbler
 
         static bool IsLastFm(string url) { return url.IndexOf("lastfm", StringComparison.OrdinalIgnoreCase) >= 0; }
 
-        // the Last.fm cover saved for this album, or null
-        public static string SavedLastFm(Track t)
+        // the cover link saved for this album that needs no new search: from Last.fm or uploaded earlier. Or null.
+        public static string SavedForDiscord(Track t)
         {
             string url;
-            lock (gate) { LoadMap(); return urls.TryGetValue(Key(t), out url) && IsLastFm(url) ? url : null; }
+            lock (gate) { LoadMap(); return urls.TryGetValue(Key(t), out url) && (IsLastFm(url) || CoverUpload.IsOurs(url)) ? url : null; }
+        }
+
+        // Apple Music's own picture for this album: beats anything found on the web
+        static readonly HashSet<string> local = new HashSet<string>();
+        public static void SetLocal(Track t, byte[] data)
+        {
+            string k = Key(t);
+            SaveThumb(k, data);
+            lock (gate) { local.Add(k); thumbs.Remove(k); }
+            var h = Ready; if (h != null) try { h(); } catch { }
+        }
+
+        static void SaveThumb(string k, byte[] data)
+        {
+            Directory.CreateDirectory(Dir);
+            using (var ms = new MemoryStream(data))
+            using (var src = new Bitmap(ms))
+            using (var small = LocalArt.Square(src, ThumbPx))
+                small.Save(Path.Combine(Dir, FileFor(k)), ImageFormat.Png);
         }
 
         // the saved cover address for this album, wherever it came from; null if there's none
@@ -163,7 +182,7 @@ namespace ITunesScrobbler
         }
 
         // one cover per album (per song when there's no album); same cleanup as scrobbling uses
-        static string Key(Track t)
+        internal static string Key(Track t)
         {
             var c = new Track { Artist = t.Artist, Name = t.Name, Album = t.Album };
             c.Normalize();
@@ -303,7 +322,7 @@ namespace ITunesScrobbler
         {
             string url;
             bool known;
-            lock (gate) { LoadMap(); known = urls.TryGetValue(k, out url); }
+            lock (gate) { if (local.Contains(k)) return false; LoadMap(); known = urls.TryGetValue(k, out url); }
 
             if (known && url.StartsWith("-"))
             {
@@ -327,7 +346,7 @@ namespace ITunesScrobbler
                 }
                 if (url == null) url = DiscordPresence.AppleArt(t);
                 lock (gate) { urls[k] = url ?? ("-" + Engine.Now()); SaveMap(); }
-                if (url == null) { lock (gate) thumbs[k] = null; return true; }
+                if (url == null) { lock (gate) if (!local.Contains(k)) thumbs[k] = null; return true; }
             }
 
             byte[] data;
@@ -336,21 +355,8 @@ namespace ITunesScrobbler
                 wc.Headers[HttpRequestHeader.UserAgent] = "VsLastfmScrobbler/3";
                 data = wc.DownloadData(url);
             }
-            Directory.CreateDirectory(Dir);
-            using (var ms = new MemoryStream(data))
-            using (var src = new Bitmap(ms))
-            using (var small = new Bitmap(ThumbPx, ThumbPx))
-            {
-                using (var g = Graphics.FromImage(small))
-                {
-                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                    // centre-crop to a square (Apple's are square, some Last.fm ones aren't)
-                    int side = Math.Min(src.Width, src.Height);
-                    g.DrawImage(src, new Rectangle(0, 0, ThumbPx, ThumbPx), new Rectangle((src.Width - side) / 2, (src.Height - side) / 2, side, side), GraphicsUnit.Pixel);
-                }
-                small.Save(Path.Combine(Dir, FileFor(k)), ImageFormat.Png);
-            }
+            lock (gate) if (local.Contains(k)) return false;   // Apple Music's own picture arrived meanwhile
+            SaveThumb(k, data);
             lock (gate) thumbs.Remove(k);   // the next paint loads it from disk
             return true;
         }

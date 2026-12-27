@@ -563,7 +563,7 @@ namespace ITunesScrobbler
                              closeBtn = new AsciiButton("save & close");
         readonly TextBox msStep = Box(), artistStep = Box();
         readonly Label stepHint = new Label(), artistHint = new Label();
-        readonly AsciiToggle startup = new AsciiToggle(), discordOn = new AsciiToggle(),
+        readonly AsciiToggle startup = new AsciiToggle(), discordOn = new AsciiToggle(), uploadOn = new AsciiToggle(),
                              msOn = new AsciiToggle(), artistMsOn = new AsciiToggle(),
                              updatesOn = new AsciiToggle();
         string pendingToken;
@@ -597,6 +597,8 @@ namespace ITunesScrobbler
             Field("app id", discordId); discordId.Text = st.DiscordClientId;
             Link("create an app at discord.com/developers", "https://discord.com/developers/applications", 0, true);
             Note("name it \"Apple Music\" and paste its application id above", Theme.Dim, Theme.Mono(9f), 0);
+            Toggle(uploadOn, "upload covers discord can't find", st.UploadCovers);
+            Note("once per album, just the picture, to catbox.moe. anyone with the link can see it", Theme.Dim, Theme.Mono(9f), 0);
 
             Section("notifications");
             var small = Theme.Mono(9f);
@@ -765,6 +767,7 @@ namespace ITunesScrobbler
             if (k != st.ApiKey || s != st.ApiSecret) { LastFmPro.Recheck(); st.SessionKey = ""; st.UserName = ""; }   // new key -> new login
             st.ApiKey = k; st.ApiSecret = s;
             st.DiscordEnabled = discordOn.Checked;
+            st.UploadCovers = uploadOn.Checked;
             st.DiscordClientId = discordId.Text.Trim();
             st.MilestonesEnabled = msOn.Checked;
             st.ArtistMilestonesEnabled = artistMsOn.Checked;

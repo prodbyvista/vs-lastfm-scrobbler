@@ -119,6 +119,11 @@ It also shows:
     2. Copy its "Application ID".
     3. Paste it into Settings > discord > app id, and tick
        "show what i'm playing on discord".
+
+  No cover on Discord for some albums (your own, for example)? Tick
+  "upload covers discord can't find". The app then uploads the cover
+  Apple Music shows, once per album, to catbox.moe. It's just the
+  picture, but anyone who has the link can see it. Off by default.
   The Discord desktop app must be running, and in Discord:
   Settings > Activity Privacy > "Share your detected activities" on.
 

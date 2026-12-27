@@ -37,6 +37,7 @@ namespace ITunesScrobbler
         public long LastMilestone = -1;       // highest milestone already announced (-1 = not initialised yet)
         public long MilestoneEvery = 5000;
         public bool DiscordEnabled = false;
+        public bool UploadCovers = false;     // covers nobody else has: upload them (public link) so Discord can show them
         public string DiscordClientId = "";
         public bool MilestonesEnabled = true;
         public bool ArtistMilestonesEnabled = true;
@@ -114,6 +115,7 @@ namespace ITunesScrobbler
                     else if (k == "LastMilestone") long.TryParse(v, out st.LastMilestone);
                     else if (k == "MilestoneEvery") long.TryParse(v, out st.MilestoneEvery);
                     else if (k == "DiscordEnabled") st.DiscordEnabled = v == "1";
+                    else if (k == "UploadCovers") st.UploadCovers = v == "1";
                     else if (k == "DiscordClientId") st.DiscordClientId = v;
                     else if (k == "MilestonesEnabled") st.MilestonesEnabled = v == "1";
                     else if (k == "ArtistMilestonesEnabled") st.ArtistMilestonesEnabled = v == "1";
@@ -145,6 +147,7 @@ namespace ITunesScrobbler
                 "LastMilestone=" + LastMilestone,
                 "MilestoneEvery=" + MilestoneEvery,
                 "DiscordEnabled=" + (DiscordEnabled ? "1" : "0"),
+                "UploadCovers=" + (UploadCovers ? "1" : "0"),
                 "DiscordClientId=" + DiscordClientId,
                 "MilestonesEnabled=" + (MilestonesEnabled ? "1" : "0"),
                 "ArtistMilestonesEnabled=" + (ArtistMilestonesEnabled ? "1" : "0"),
@@ -842,6 +845,7 @@ namespace ITunesScrobbler
             Covers.Init(() => st);
             LocalPlays.Load();
             engine = new Engine(() => st, SetStatus, Balloon, Notify);
+            LocalArt.Arrived = t => engine.Discord.CoverReady(t);
 
             // dark, terminal-style menu (see DarkMenuRenderer); all labels start with two spaces for the hover ">"
             menu = new ContextMenuStrip { Renderer = menuRenderer, ShowImageMargin = false, ShowCheckMargin = false, Font = Theme.Mono(9.75f), Padding = new Padding(0, 4, 0, 4) };
@@ -1124,6 +1128,8 @@ namespace ITunesScrobbler
             "last.fm now wants pro for lookups. without it, stats and milestones count the plays from this pc",
             "wraps and the friends tab are gone, to focus on scrobbling. the wraps you made stay in the wraps folder",
             "every play is now saved on this pc (data\\plays.txt)",
+            "the hover popup and history show the cover apple music shows, so your own albums have one too",
+            "new in settings: upload covers discord can't find (off by default, makes a public link on catbox.moe)",
             "fix: covers (discord, hover popup, history) now show the album you're playing instead of a random search result",
             "fix: the hover popup sometimes appeared at the mouse cursor anywhere on screen; it now only opens over the tray icon",
         };

@@ -322,6 +322,8 @@ namespace ITunesScrobbler
         DateTime nextConnect = DateTime.MinValue;
         readonly ManualResetEvent ready = new ManualResetEvent(false);
         string apiKey = "", apiSecret = "";
+        bool upload;   // Settings: covers nobody else has may be uploaded
+        readonly HashSet<string> notFound = new HashSet<string>();   // searched everywhere already (guarded by artCache)
         public static string StatusText = "off";
 
         public DiscordPresence()
@@ -341,7 +343,10 @@ namespace ITunesScrobbler
             lock (gate)
             {
                 apiKey = st.ApiKey; apiSecret = st.ApiSecret;
-                bool changed = id != clientId
+                bool switched = upload != st.UploadCovers;
+                upload = st.UploadCovers;
+                if (switched) lock (artCache) foreach (var k in artCache.Where(kv => kv.Value == null).Select(kv => kv.Key).ToList()) artCache.Remove(k);
+                bool changed = id != clientId || (switched && show)
                     || show != (desired.Track != null && desired.Playing)
                     || (show && (desired.Track == null || desired.Track.Id != t.Id || Math.Abs(desired.StartMs - start) > 5000));
                 if (!changed) return;
@@ -351,6 +356,26 @@ namespace ITunesScrobbler
             }
             wake.Set();
         }
+
+        // Apple Music's own cover was read: if the song on show has no cover yet, look again (now it can be uploaded)
+        public void CoverReady(Track t)
+        {
+            lock (gate)
+            {
+                if (!upload || desired.Track == null || ArtKey(desired.Track) != ArtKey(t)) return;
+                lock (artCache)
+                {
+                    string cur;
+                    if (artCache.TryGetValue(ArtKey(t), out cur) && cur != null) return;
+                    artCache.Remove(ArtKey(t));
+                }
+                desired = new Desired { Track = desired.Track, Playing = desired.Playing, StartMs = desired.StartMs };   // a new object: not "sent" yet
+                dirty = true;
+            }
+            wake.Set();
+        }
+
+        static string ArtKey(Track t) { return (t.Artist + "|" + t.Album + "|" + t.Name).ToLowerInvariant(); }
 
         public void Shutdown()
         {
@@ -545,17 +570,19 @@ namespace ITunesScrobbler
             return sb.ToString();
         }
 
-        // ---- album art: a Last.fm cover saved earlier, then Last.fm (album, then track), then Apple's catalogue.
+        // ---- album art: a link saved earlier, then Last.fm (album, then track), then Apple's catalogue, then
+        // (if allowed in Settings) Apple Music's own picture, uploaded once per album.
         // Since 1 Dec 2026 Last.fm answers lookups only when the API key's owner has Last.fm Pro (error 33).
         string ArtFor(Track t)
         {
-            string key = (t.Artist + "|" + t.Album + "|" + t.Name).ToLowerInvariant();
-            lock (artCache) { string cached; if (artCache.TryGetValue(key, out cached)) return cached; }
+            string key = ArtKey(t);
+            bool searched;
+            lock (artCache) { string cached; if (artCache.TryGetValue(key, out cached)) return cached; searched = notFound.Contains(key); }
 
-            string url = Covers.SavedLastFm(t);
-            string k, sec;
-            lock (gate) { k = apiKey; sec = apiSecret; }
-            if (url == null && k != "")
+            string url = Covers.SavedForDiscord(t);
+            string k, sec; bool mayUpload;
+            lock (gate) { k = apiKey; sec = apiSecret; mayUpload = upload; }
+            if (url == null && !searched && k != "")
             {
                 string how = "";
                 try { url = new LastFm(k, sec).GetAlbumArt(t, out how); }
@@ -563,24 +590,40 @@ namespace ITunesScrobbler
                 if (url != null) Log.Verbose("Album art for " + t + ": " + how + " -> " + url);
                 else Log.Verbose("No Last.fm cover for " + t + " (artist '" + t.Artist + "', album '" + t.Album + "', album artist '" + t.AlbumArtist + "'): " + how);
             }
-            if (url == null)
+            if (url == null && !searched)
             {
-                url = AppleArt(t);
+                url = AppleArt(t, out searched);
                 if (url != null) Log.Verbose("Album art for " + t + ": Apple catalogue -> " + url);
             }
 
-            lock (artCache) { if (artCache.Count > 500) artCache.Clear(); artCache[key] = url; }
+            if (url == null && searched && mayUpload)   // not when a search only failed (offline etc.)
+            {
+                var jpg = LocalArt.JpegFor(t);
+                if (jpg != null) url = CoverUpload.Send(jpg, t.Artist + " - " + (t.Album != "" ? t.Album : t.Name));
+            }
+
+            lock (artCache)
+            {
+                if (artCache.Count > 500) { artCache.Clear(); notFound.Clear(); }
+                artCache[key] = url;
+                if (url == null && searched) notFound.Add(key);
+            }
             Covers.Remember(t, url);   // the history window can reuse it
             return url;
         }
 
-        internal static string AppleArt(Track t)
+        internal static string AppleArt(Track t) { bool ok; return AppleArt(t, out ok); }
+
+        // answered = Apple was reachable, so null really means "not in the catalogue"
+        static string AppleArt(Track t, out bool answered)
         {
+            answered = false;
             try
             {
                 string url = null;
                 if (!string.IsNullOrEmpty(t.Album)) url = PickArt(AppleSearch("album", t.Artist + " " + t.Album), t);
                 if (url == null) url = PickArt(AppleSearch("song", t.Artist + " " + t.Name), t);
+                answered = true;
                 return url;
             }
             catch (Exception ex) { Diag.Once("art", "Apple album art lookup failed: " + ex.Message); }

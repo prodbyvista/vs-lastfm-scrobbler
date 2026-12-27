@@ -107,6 +107,9 @@ namespace ITunesScrobbler
                 position = pos > 0 ? (int)pos : 0;
 
                 track.Id = track.Artist + "|" + track.Name + "|" + track.Duration;
+#if SMTCART
+                if (state == ITunesReader.StatePlaying && track.Name != "" && LocalArt.Wants(track)) ReadCover(props, track);
+#endif
                 return true;
             }
             catch (Exception ex)
@@ -116,6 +119,33 @@ namespace ITunesScrobbler
                 return false;
             }
         }
+
+#if SMTCART
+        // the cover the player gives Windows for its media overlay. Built only if this compiles on the PC (see build.bat).
+        static void ReadCover(GlobalSystemMediaTransportControlsSessionMediaProperties props, Track track)
+        {
+            try
+            {
+                var pic = props.Thumbnail;
+                if (pic == null) return;
+                var stream = Wait(pic.OpenReadAsync());
+                ulong size = stream.Size;
+                if (size > 0 && size < 20000000)
+                {
+                    var reader = new Windows.Storage.Streams.DataReader(stream.GetInputStreamAt(0));
+                    uint n = Wait<uint>(reader.LoadAsync((uint)size));
+                    var data = new byte[n];
+                    reader.ReadBytes(data);
+                    LocalArt.Got(track, data);
+                    Close(reader);
+                }
+                Close(stream);
+            }
+            catch (Exception ex) { Diag.Once("smtc-art:" + ex.GetType().Name, "Apple Music's cover couldn't be read: " + ex.GetType().Name + ": " + ex.Message); }
+        }
+
+        static void Close(object o) { var d = o as IDisposable; if (d != null) try { d.Dispose(); } catch { } }
+#endif
 
         public static string Describe()
         {
