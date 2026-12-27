@@ -55,13 +55,14 @@ namespace ITunesScrobbler
             Put(chart, 0, 160, Wd, 214);
             chart.MouseMove += (s, e) => Hover(e.Y > 4 && e.X >= BarX && e.X < Wd - BarX ? Math.Min(29, (e.X - BarX) * 30 / (Wd - BarX * 2)) : -1);
             chart.MouseLeave += (s, e) => Hover(-1);
-            const int half = (Wd - 14) / 2;
-            Group("Top artists this week", null, 0, 386, half);
-            Group("Top tracks this week", null, half + 14, 386, half);
-            artists.Content = g => DrawTop(g, data == null ? null : data.Artists, half);
-            tracks.Content = g => DrawTop(g, data == null ? null : data.Tracks, half);
-            Put(artists, 0, 408, half, 150);
-            Put(tracks, half + 14, 408, half, 150);
+            // the tracks get more room: they show their artist in a column of its own
+            const int left = 296, right = Wd - 14 - left;
+            Group("Top artists this week", null, 0, 386, left);
+            Group("Top tracks this week", null, left + 14, 386, right);
+            artists.Content = g => DrawTop(g, data == null ? null : data.Artists, left);
+            tracks.Content = g => DrawTop(g, data == null ? null : data.Tracks, right);
+            Put(artists, 0, 408, left, 150);
+            Put(tracks, left + 14, 408, right, 150);
 
             refreshBtn = Put(new VButton("Refresh"), 0, 570);
             var open = Put(new VButton("Open on Last.fm"), refreshBtn.Width + 8, 570);
@@ -107,8 +108,8 @@ namespace ITunesScrobbler
             for (int i = 0; i < 4; i++)
             {
                 string n = N(values[i]);
-                int px = Crt.Width(n, 66) <= w - 14 ? 66 : 48;
-                g.Text(n, 23 + i * w, 16, Crt.Hi, px, 50);
+                int scale = Crt.Width(n, 4) <= w - 14 ? 4 : Crt.Width(n, 3) <= w - 14 ? 3 : 2;
+                g.Text(n, 23 + i * w, 8, Crt.Hi, scale, 64);
                 g.Text(labels[i], 23 + i * w, 67, Crt.Dim);
             }
         }
@@ -131,7 +132,7 @@ namespace ITunesScrobbler
                 bool now = i == 29;
                 string s = now ? "today" : data.FirstDay.AddDays(i).ToString("d MMM", En).ToLowerInvariant();
                 int cx = BarX + span * i / 30 + span / 60 - 2;
-                float w = Crt.WidthF(s), x = Math.Max(BarX, Math.Min(Wd - BarX - w, cx - w / 2));
+                int w = Crt.Width(s), x = Math.Max(BarX, Math.Min(Wd - BarX - w, cx - w / 2));
                 g.Text(s, x, bottom + 8, now ? Crt.Hi : Crt.Dim);
             }
         }
@@ -140,19 +141,20 @@ namespace ITunesScrobbler
         {
             if (items == null) return;
             if (items.Count == 0) { g.Text("nothing yet this week", 17, 13, Crt.Dim); return; }
-            for (int i = 0; i < items.Count; i++)
+            bool artistColumn = items.Any(i => i.Sub != "");
+            int numbers = items.Max(i => Crt.Width(N(i.N))), end = width - 17 - numbers;   // where the numbers start
+            int sub = artistColumn ? end - 24 - ArtistW : 0;                              // where the artists start
+            for (int k = 0; k < items.Count; k++)
             {
-                int y = 13 + i * 25, right = width - 17;
-                string n = N(items[i].N);
-                int nx = right - Crt.Width(n), room = nx - 17 - 24;
-                string name = Crt.Fit(items[i].Name, room);
-                int w = Crt.Width(name);
-                g.Text(name, 17, y, Crt.Ph);
-                if (items[i].Sub != "" && room - w - 8 > 60) { string sub = Crt.Fit(items[i].Sub, room - w - 8); g.Text(sub, 17 + w + 8, y, Crt.Dim); w += 8 + Crt.Width(sub); }
-                g.Dots(17 + w + 8, nx - 6, y + 14);
-                g.Text(n, nx, y, Crt.Hi);
+                int y = 13 + k * 25;
+                string n = N(items[k].N), name = Crt.Fit(items[k].Name, (artistColumn ? sub : end) - 17 - 16);
+                g.Text(name, 17, y, artistColumn ? Crt.Hi : Crt.Ph);
+                g.Dots(17 + Crt.Width(name) + 8, (artistColumn ? sub : width - 17 - Crt.Width(n)) - 8, y + 15);
+                if (artistColumn) g.Text(Crt.Fit(items[k].Sub, ArtistW), sub, y, Crt.Dim);
+                g.Right(n, width - 17, y, Crt.Hi);
             }
         }
+        const int ArtistW = 17 * PixelFont.W;
 
         // opening the tab refreshes when the numbers are more than 5 minutes old
         public override void TabShown()

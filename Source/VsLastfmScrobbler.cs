@@ -1123,6 +1123,7 @@ namespace ITunesScrobbler
         public static readonly string[] Lines =
         {
             "a new look: old game menus, with everything glowing on small monitor screens",
+            "select any text on those screens and copy it: ctrl+c or right-click",
             "works without last.fm pro, which lookups need now: stats count this pc's plays",
             "covers come straight from apple music, so your own albums have one too",
             "new in settings: upload covers discord can't find (off by default)",

@@ -29,4 +29,4 @@ All the code is in `Source\`. `Source\build.bat` builds `V's Last.fm Scrobbler.e
 
 ## License
 
-[MIT](LICENSE) © 2026 Vista. Use it, change it, share it; just keep the copyright notice. The pixel font is [VT323](https://github.com/google/fonts/tree/main/ofl/vt323) by Peter Hull, under the SIL Open Font License (`Source/VT323-LICENSE.txt`).
+[MIT](LICENSE) © 2026 Vista. Use it, change it, share it; just keep the copyright notice. The font on the screens is PxPlus ToshibaSat 8x16 from [The Ultimate Oldschool PC Font Pack](https://int10h.org/oldschool-pc-fonts/) by VileR, unchanged, under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) (`Source/PxPlus_ToshibaSat-LICENSE.txt`).

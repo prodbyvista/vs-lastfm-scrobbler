@@ -384,6 +384,7 @@ namespace ITunesScrobbler
             Put(list, 0, 25, Wd - 17, 510);
             Put(bar, Wd - 17, 25, 17, 510);
             bar.Step = 30;
+            list.Bar = bar;
             bar.Moved += () => list.Redraw();
 
             int x = Theme.Width("Show", Font) + 20;
@@ -541,10 +542,9 @@ namespace ITunesScrobbler
                     if (r == (object)animRow && off > 0)
                     {
                         // the gap opens from the top; the new row slides down into it
-                        var state = g.G.Save();
-                        g.G.SetClip(new Rectangle(0, y, Width, RowH - off), System.Drawing.Drawing2D.CombineMode.Intersect);
-                        DrawRow(g, (HistoryEntry)r, y - off, glow, false);
-                        g.G.Restore(state);
+                        int top = y - off;
+                        var entry = (HistoryEntry)r;
+                        g.Within(new Rectangle(0, y, Width, RowH - off), () => DrawRow(g, entry, top, glow, false));
                         shift = off;   // the rows below are still on their way down
                         y += h; continue;
                     }
@@ -588,7 +588,7 @@ namespace ITunesScrobbler
                 }
                 else
                 {
-                    g.Cover(cover ? Covers.Thumb(e) : null, e.Artist, t, 20);
+                    g.Cover(cover ? Covers.Thumb(e) : null, e.Artist, t, 1);
                     if (below.Contains(e)) g.Fill(new Rectangle(cx - 1, t.Bottom, 2, y + RowH - t.Bottom), Crt.Line);
                 }
                 int trackW = Col[3] - Col[2] - 14;
@@ -622,9 +622,9 @@ namespace ITunesScrobbler
         DateTime lastWrite;
 
         // one line on the screen: a day, or a piece of an entry (Time is empty for the rest of a long entry)
-        class Row { public string Time, Text; public Color C; public bool Day; }
+        class Row { public string Time, Text, Glue; public Color C; public bool Day; }
         List<Row> rows = new List<Row>();
-        string plain = "";                       // what "Copy" copies
+        string plain = "";                       // what "Copy" copies when nothing is selected
         const int RowH = 24, TextX = 103, ScreenH = 492;
 
         public LogForm(Settings settings, Icon icon)
@@ -633,6 +633,7 @@ namespace ITunesScrobbler
             Put(screen, 0, 0, Wd - 17, ScreenH);
             Put(bar, Wd - 17, 0, 17, ScreenH);
             screen.Content = DrawLog;
+            screen.Bar = bar; screen.BarUnit = RowH;
             bar.Step = 1;
             bar.Moved += () => screen.Redraw();
 
@@ -656,7 +657,7 @@ namespace ITunesScrobbler
             ClientSize = new Size(Wd, y + 18);
 
             diag.Click += (s, e) => System.Threading.ThreadPool.QueueUserWorkItem(_ => { try { Diag.WriteReport(); BeginInvoke((Action)(() => Reload(true))); } catch { } });
-            copy.Click += (s, e) => { try { if (plain != "") Clipboard.SetText(plain); } catch { } };
+            copy.Click += (s, e) => { if (screen.HasSelection) screen.CopySelection(); else try { if (plain != "") Clipboard.SetText(plain); } catch { } };
             open.Click += (s, e) => { try { Process.Start("notepad.exe", "\"" + Settings.LogPath + "\""); } catch { } };
             poll.Tick += (s, e) => { if (!IsDisposed && Visible) Reload(false); };   // only while the log tab is showing
             poll.Start();
@@ -723,7 +724,9 @@ namespace ITunesScrobbler
                     string day = dated ? en.Substring(0, 10) : lastDay, time = dated ? en.Substring(11, 8) : "";
                     if (day != lastDay) { list.Add(new Row { Day = true, Text = DayName(day) }); lastDay = day; }
                     Color c = k == 1 ? Crt.Amber : k == 2 ? Crt.Red : k == 3 ? Crt.Hi : k == 4 ? Crt.Dim : Crt.Ph;
-                    foreach (var part in Crt.Wrap(msg, screen.Width - TextX - 18)) { list.Add(new Row { Time = time, Text = part, C = c }); time = ""; }
+                    var glue = new List<string>();
+                    var parts = Crt.Wrap(msg, screen.Width - TextX - 18, 1, glue);
+                    for (int i = 0; i < parts.Count; i++) { list.Add(new Row { Time = time, Text = parts[i], Glue = i == 0 ? null : glue[i], C = c }); time = ""; }
                 }
                 bool follow = force || bar.AtEnd;   // stay where you are when you've scrolled up
                 rows = list; plain = all.ToString();
@@ -744,8 +747,8 @@ namespace ITunesScrobbler
 
         void DrawLog(CrtG g)
         {
-            int y = 11;
-            for (int i = bar.Pos; i <= rows.Count && y < screen.Height - 14; i++, y += RowH)
+            int first = g.Collecting ? 0 : bar.Pos, y = 11 - (bar.Pos - first) * RowH;   // for selecting, all lines count
+            for (int i = first; i <= rows.Count && (g.Collecting || y < screen.Height - 14); i++, y += RowH)
             {
                 if (i == rows.Count) { g.Fill(new Rectangle(18, y + 2, 11, 19), Crt.Ph); break; }   // the cursor, after the last line
                 var r = rows[i];
@@ -756,7 +759,7 @@ namespace ITunesScrobbler
                     continue;
                 }
                 g.Text(r.Time, 18, y + 1, Crt.Dim);
-                g.Text(r.Text, TextX, y + 1, r.C);
+                g.Text(r.Text, TextX, y + 1, r.C, 1, Crt.LineH, r.Glue);
             }
         }
     }

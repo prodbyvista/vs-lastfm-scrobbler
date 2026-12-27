@@ -140,8 +140,9 @@ It also shows:
   README.txt                  this file
   LICENSE.txt                 MIT license: free to use, change and share,
                               as long as the copyright notice stays
-                              (the pixel font VT323 has its own free
-                              license, see Source\VT323-LICENSE.txt)
+                              (the font on the screens is by VileR,
+                              int10h.org, under CC BY-SA 4.0: see
+                              Source\PxPlus_ToshibaSat-LICENSE.txt)
 
 
 ---------------------------------------------------------------------

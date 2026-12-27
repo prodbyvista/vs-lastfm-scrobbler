@@ -44,9 +44,8 @@ if not exist icon.ico (
   set ICONOPT=
 )
 rem --- the pixel font for the screens goes into the exe
-set FONTOPT=
-if exist VT323.ttf set FONTOPT=/resource:VT323.ttf
-set SOURCES=VsLastfmScrobbler.cs Look.cs SmtcReader.cs Features.cs Social.cs Ui.cs Toast.cs History.cs Stats.cs Updater.cs AudioMeter.cs LocalPlays.cs LocalArt.cs
+set FONTOPT=/resource:PxPlus_ToshibaSat_8x16.ttf,screen.ttf
+set SOURCES=VsLastfmScrobbler.cs Look.cs PixelFont.cs Sign.cs SmtcReader.cs Features.cs Social.cs Ui.cs Toast.cs History.cs Stats.cs Updater.cs AudioMeter.cs LocalPlays.cs LocalArt.cs
 set COMMON=/nologo /target:winexe /platform:anycpu /optimize+ !ICONOPT! !FONTOPT! /out:"%EXE%" /r:System.dll /r:System.Core.dll /r:Microsoft.CSharp.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Xml.dll /r:System.Security.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll
 
 rem --- what the Windows media controls reader (Apple Music support) needs

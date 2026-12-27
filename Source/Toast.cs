@@ -134,7 +134,7 @@ namespace ITunesScrobbler
             try
             {
                 Directory.CreateDirectory(CacheDir);
-                string path = Path.Combine(CacheDir, "hero-screen-" + number + ".png");
+                string path = Path.Combine(CacheDir, "hero-sat-" + number + ".png");
                 if (File.Exists(path)) return path;
                 const int W = 364, H = 180;
                 string n = number.ToString("N0", System.Globalization.CultureInfo.InvariantCulture);
@@ -143,12 +143,12 @@ namespace ITunesScrobbler
                 using (var bmp = new Bitmap(W * 2, H * 2, PixelFormat.Format32bppRgb))
                 {
                     var r = new Rectangle(0, 0, screen.Width, screen.Height);
-                    int px = 110;
-                    while (px > 40 && Crt.Width(n, px) > r.Width - 40) px -= 10;
+                    int scale = 6;
+                    while (scale > 2 && Crt.Width(n, scale) > r.Width - 40) scale--;
                     Crt.Render(screen, new Crt.Backdrop(r.Width, r.Height, true), r, c =>
                     {
-                        c.Text(n, (r.Width - Crt.WidthF(n, px)) / 2, 22, Crt.Hi, px, 90);
-                        c.Text("scrobbles", (r.Width - Crt.WidthF("scrobbles", 28)) / 2, 114, Crt.Ph, 28, 28);
+                        c.Text(n, (r.Width - Crt.Width(n, scale)) / 2, 18, Crt.Hi, scale, 96);
+                        c.Text("scrobbles", (r.Width - Crt.Width("scrobbles", 2)) / 2, 114, Crt.Ph, 2, 32);
                     });
                     using (var g = Graphics.FromImage(small))
                     {

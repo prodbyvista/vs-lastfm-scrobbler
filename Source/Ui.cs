@@ -302,9 +302,9 @@ namespace ITunesScrobbler
             public StepRow(SettingsForm f, long[] steps, long start, int x, int y, int w)
             {
                 value = start;
-                slider = f.Put(new VSlider(steps, start), x, y, w - 80, 24);
-                box = f.Put(new LcdInput(start.ToString("N0", En)), x + w - 66, y - 3, 66, 23);
-                box.Box.TextAlign = HorizontalAlignment.Right;
+                slider = f.Put(new VSlider(steps, start), x, y, w - 88, 24);
+                box = f.Put(new LcdInput(start.ToString("N0", En)), x + w - 74, y - 3, 74, 23);   // room for 100,000
+                box.Box.TextAlign = HorizontalAlignment.Center;
                 slider.Moved += () => { value = slider.Value; busy = true; box.Box.Text = value.ToString("N0", En); busy = false; Raise(); };
                 box.Box.TextChanged += (s, e) =>
                 {
@@ -335,7 +335,7 @@ namespace ITunesScrobbler
             g.Fill(new Rectangle(16, 20, 8, 8), ok ? Crt.Ph : Crt.Red);
             if (!ok) { g.Text("not connected yet", 36, 13, Crt.Red); return; }
             g.Text("connected as", 36, 13, Crt.Ph);
-            g.Text(Crt.Fit(st.UserName, account.Width - 160), 36 + Crt.WidthF("connected as "), 13, Crt.Hi);
+            g.Text(Crt.Fit(st.UserName, account.Width - 160), 36 + Crt.Width("connected as "), 13, Crt.Hi);
         }
 
         void RefreshAccount() { account.Redraw(); accountBtn.Caption(st.SessionKey != "" ? "Change account or key..." : "Connect to Last.fm..."); }
@@ -418,7 +418,7 @@ namespace ITunesScrobbler
             var get = Put(new VButton("Get an API key"), X, 164);
             get.Click += (s, e) => SettingsForm.OpenUrl("https://www.last.fm/api/accounts");
 
-            screen.Content = g => { int y = 12; foreach (var line in Crt.Wrap(message, screen.Width - 32)) { g.Text(line, 16, y, color); y += Crt.LineH; } };
+            screen.Content = g => { int y = 12; var glue = new List<string>(); var parts = Crt.Wrap(message, screen.Width - 32, 1, glue); for (int i = 0; i < parts.Count; i++) { g.Text(parts[i], 16, y, color, 1, Crt.LineH, glue[i]); y += Crt.LineH; } };
             Put(screen, X, 206, Wd - X * 2, 68);
             bool ok = st.SessionKey != "";
             Tell(ok ? "connected as " + st.UserName : "paste your key and secret, then press 1", ok ? Crt.Ph : Crt.Dim);
@@ -492,50 +492,71 @@ namespace ITunesScrobbler
     // ================================================================ about
     class AboutForm : AppPage
     {
-        // the V'S sign: 5 blocks high
-        static readonly string[][] Letters = { new[] { "#...#", "#...#", "#...#", ".#.#.", "..#.." }, new[] { "#", "#", ".", ".", "." }, new[] { ".####", "#....", ".###.", "....#", "####." } };
+        readonly CrtBox head = new CrtBox();
+        readonly System.Windows.Forms.Timer beam = new System.Windows.Forms.Timer { Interval = 33 };
+        DateTime beamStart;
+        double light = -1;
         string plays = "...";
+        const int SignX = 14, SignY = 10, InfoX = SignX + Sign.Cols * PixelFont.W + 28;
+
+        // a beam of light runs across the sign, once each time the tab is opened
+        public override void TabShown() { beamStart = DateTime.UtcNow; beam.Start(); }
+
+        void Beam()
+        {
+            double t = (DateTime.UtcNow - beamStart).TotalMilliseconds / 1300 - .15;
+            if (t >= 1 || !Visible) { beam.Stop(); t = -1; }
+            light = t;
+            head.Redraw(new Rectangle(SignX, SignY, Sign.Cols * PixelFont.W, Sign.Rows.Length * Sign.RowH));
+        }
+
+        void DrawHead(CrtG g, Settings st)
+        {
+            for (int i = 0; i < Sign.Rows.Length; i++) g.Text(Sign.Rows[i], SignX, SignY + i * Sign.RowH, Crt.Hi, 1, Sign.RowH, null, true, Sign.Colors(i, light));
+
+            int right = head.Width - 20, y = SignY + 4 * Sign.RowH;
+            g.Text("V's Last.fm Scrobbler", InfoX, y, Crt.Hi, 1, Sign.RowH);
+            g.Text("apple music & itunes to last.fm", InfoX, y + 2 * Sign.RowH, Crt.Dim, 1, Sign.RowH);
+            string[] k = { "version", "user", "plays", "made by" };
+            string[] v = { Program.Version + (Updater.Available ? ", " + Updater.LatestVersion + " is out" : ""), st.UserName != "" ? st.UserName : "not connected", plays, "Vista, 2026" };
+            for (int i = 0; i < 4; i++)
+            {
+                y = SignY + (8 + i * 2) * Sign.RowH;   // on the rows of the sign, so copied text lines up too
+                string value = Crt.Fit(v[i], right - InfoX - 90);
+                int vx = right - Crt.Width(value);
+                g.Text(k[i], InfoX, y, Crt.Dim, 1, Sign.RowH);
+                g.Dots(InfoX + Crt.Width(k[i]) + 8, vx - 8, y + 12);
+                g.Text(value, vx, y, i == 0 && Updater.Available ? Crt.Amber : i == 1 && st.UserName == "" ? Crt.Red : Crt.Hi, 1, Sign.RowH);
+            }
+        }
 
         public AboutForm(Settings st, Icon icon)
         {
             Icon = icon;
-            var head = new CrtBox();
-            head.Content = g =>
-            {
-                int x = 31;
-                foreach (var l in Letters)
-                {
-                    for (int r = 0; r < 5; r++) for (int c = 0; c < l[r].Length; c++) g.Fill(new Rectangle(x + c * 16, 38 + r * 16, 14, 14), l[r][c] == '#' ? Crt.Hi : Color.FromArgb(4, 14, 8));
-                    x += l[0].Length * 16 + 12;
-                }
-                string[] k = { "version", "user", "plays", "made by" };
-                string[] v = { Program.Version + (Updater.Available ? ", " + Updater.LatestVersion + " is out" : ""), st.UserName != "" ? st.UserName : "not connected", plays, "Vista, 2026" };
-                for (int i = 0; i < 4; i++)
-                {
-                    g.Text(k[i], 470, 27 + i * 25, Crt.Dim);
-                    g.Text(Crt.Fit(v[i], Wd - 566 - 14), 566, 27 + i * 25, i == 0 && Updater.Available ? Crt.Amber : i == 1 && st.UserName == "" ? Crt.Red : Crt.Hi);
-                }
-            };
-            Put(head, 0, 0, Wd, 154);
+            head.Content = g => DrawHead(g, st);
+            const int headH = SignY * 2 + 18 * Sign.RowH + 2;
+            Put(head, 0, 0, Wd, headH);
+            beam.Tick += (s, e) => Beam();
+            FormClosed += (s, e) => beam.Dispose();
 
-            int y = 166;
+            int y = headH + 12;
             Group("What's new in " + Program.Version, null, 0, y, Wd);
             y += 22;
-            var lines = new List<KeyValuePair<bool, string>>();
-            foreach (var n in PatchNotes.Lines) { bool first = true; foreach (var l in Crt.Wrap(n, Wd - 60)) { lines.Add(new KeyValuePair<bool, string>(first, l)); first = false; } }
+            var lines = new List<string>(); var glue = new List<string>();   // glue: null = a new note starts
+            foreach (var n in PatchNotes.Lines) { int first = glue.Count; lines.AddRange(Crt.Wrap(n, Wd - 60, 1, glue)); glue[first] = null; }
             var news = new CrtBox();
             news.Content = g =>
             {
                 int ty = 12;
                 for (int i = 0; i < lines.Count; i++)
                 {
-                    if (i > 0 && lines[i].Key) ty += 8;
-                    if (lines[i].Key) g.Text("+", 17, ty, Crt.Hi);
-                    g.Text(lines[i].Value, 38, ty, Crt.Ph);
+                    if (i > 0 && glue[i] == null) ty += 5;
+                    if (glue[i] == null) g.Text("+", 17, ty, Crt.Hi);
+                    g.Text(lines[i], 38, ty, Crt.Ph, 1, Crt.LineH, glue[i]);
                     ty += Crt.LineH;
                 }
             };
-            int h = 24 + lines.Count * Crt.LineH + (PatchNotes.Lines.Length - 1) * 8;
+            int h = 24 + lines.Count * Crt.LineH + (PatchNotes.Lines.Length - 1) * 5;
             Put(news, 0, y, Wd, h);
             y += h + 16;
 
@@ -624,10 +645,12 @@ namespace ITunesScrobbler
                 stale = false; overflows = false;
                 Crt.Render(screen, back, new Rectangle(0, 0, r.Width, r.Height), c =>
                 {
-                    c.G.SetClip(new Rectangle(6, 0, r.Width - 12, r.Height));
                     int y = (r.Height - Crt.LineH * (line2 == "" ? 1 : 2)) / 2;
-                    Line(c, line1, y, r.Width, line2 == "" ? color : Crt.Hi);
-                    if (line2 != "") Line(c, line2, y + Crt.LineH, r.Width, Crt.Dim);
+                    c.Within(new Rectangle(6, 0, r.Width - 12, r.Height), () =>
+                    {
+                        Line(c, line1, y, r.Width, line2 == "" ? color : Crt.Hi);
+                        if (line2 != "") Line(c, line2, y + Crt.LineH, r.Width, Crt.Dim);
+                    });
                 });
             }
             e.Graphics.DrawImage(screen, r, new Rectangle(0, 0, r.Width, r.Height), GraphicsUnit.Pixel);
@@ -672,7 +695,7 @@ namespace ITunesScrobbler
         protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
         {
             bool hot = e.Item.Selected && e.Item.Enabled;
-            Theme.Draw(e.Graphics, e.Item.Text, e.TextFont, new Rectangle(15, 0, e.Item.Width - 20, e.Item.Height), hot ? Theme.SelText : (e.Item.Tag as string) == "update" ? Theme.Warn : Theme.Text);
+            Theme.Draw(e.Graphics, e.Item.Text, e.TextFont, new Rectangle(15, 0, e.Item.Width - 20, e.Item.Height), !e.Item.Enabled ? Theme.Off : hot ? Theme.SelText : (e.Item.Tag as string) == "update" ? Theme.Warn : Theme.Text);
         }
 
         protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e) { Theme.Groove(e.Graphics, 8, e.Item.Width - 9, e.Item.Height / 2 - 1); }
@@ -688,7 +711,7 @@ namespace ITunesScrobbler
         readonly System.Windows.Forms.Timer watch = new System.Windows.Forms.Timer { Interval = 100 };
         // level meter + progress: ~30 frames a second, only while the popup is open and a song plays
         readonly System.Windows.Forms.Timer anim = new System.Windows.Forms.Timer { Interval = 33 };
-        readonly CrtBox screen = new CrtBox();
+        readonly CrtBox screen = new CrtBox(false);
         Point lastMove;
         DateTime lastMoveAt;
         Rectangle iconRect;          // where the icon is on screen; empty when Windows won't say
@@ -867,15 +890,19 @@ namespace ITunesScrobbler
         // [cover]  Album
         // [cover]  ########------ (progress, with a mark where the scrobble happens)
         // [meter]  scrobbled          2:29 / 4:00
-        const int TextX = In + CoverSz + 14, TitlePx = 27;
+        const int TextX = In + CoverSz + 14;
+        int titleScale = 1;
+        int TitleH { get { return titleScale == 2 ? 32 : 20; } }
         void Relayout()
         {
             int sw = W - Rim * 2, tw = sw - TextX - In, h;
             if (playing != null)
             {
-                title = Crt.Wrap(playing.Name, tw, TitlePx);
-                if (title.Count > 2) title = new List<string> { title[0], Crt.Fit(string.Join(" ", title.Skip(1)), tw, TitlePx) };
-                int textH = title.Count * 25 + 3 + Crt.LineH + (playing.Album != "" ? Crt.LineH : 0);
+                // short titles are written twice as big
+                titleScale = Crt.Width(playing.Name, 2) <= tw ? 2 : 1;
+                title = Crt.Wrap(playing.Name, tw, titleScale);
+                if (title.Count > 2) title = new List<string> { title[0], Crt.Fit(string.Join(" ", title.Skip(1)), tw) };
+                int textH = title.Count * TitleH + 3 + Crt.LineH + (playing.Album != "" ? Crt.LineH : 0);
                 showRow = isPlayingState;
                 hasProgress = showRow && CurrentInfo() != null;
                 int full = CoverSz + 9 + SegH * 2 + RowGap;
@@ -909,9 +936,9 @@ namespace ITunesScrobbler
             int sw = screen.Width, y = 11;
             if (playing != null)
             {
-                g.Cover(Covers.ThumbFor(playing), playing.Artist, new Rectangle(In, In, CoverSz, CoverSz), 60);
+                g.Cover(Covers.ThumbFor(playing), playing.Artist, new Rectangle(In, In, CoverSz, CoverSz), 4);
                 y = In - 1;
-                foreach (var l in title) { g.Text(l, TextX, y, Crt.Hi, TitlePx, 25); y += 25; }
+                foreach (var l in title) { g.Text(l, TextX, y, Crt.Hi, titleScale, TitleH); y += TitleH; }
                 y += 3;
                 g.Text(Crt.Fit(playing.Artist, sw - TextX - In), TextX, y, Crt.Ph); y += Crt.LineH;
                 if (playing.Album != "") g.Text(Crt.Fit(playing.Album, sw - TextX - In), TextX, y, Crt.Dim);
