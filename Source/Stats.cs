@@ -109,7 +109,7 @@ namespace ITunesScrobbler
             {
                 string n = N(values[i]);
                 int scale = Crt.Width(n, 4) <= w - 14 ? 4 : Crt.Width(n, 3) <= w - 14 ? 3 : 2;
-                g.Text(n, 23 + i * w, 10 + 12 * (4 - scale), Crt.Hi, scale, 16 * scale);   // smaller numbers stand on the same line
+                g.Text(n, 23 + i * w, 9 + 12 * (4 - scale), Crt.Hi, scale, 16 * scale);   // smaller numbers stand on the same line
                 g.Text(labels[i], 23 + i * w, 69, Crt.Dim);
             }
         }
