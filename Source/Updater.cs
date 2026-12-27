@@ -32,7 +32,7 @@ namespace ITunesScrobbler
         static Version Parse(string v)
         {
             Version r;
-            return Version.TryParse((v ?? "").Trim().TrimStart('v', 'V'), out r) ? r : null;
+            return Version.TryParse((v ?? "").Trim().TrimStart('v', 'V'), out r) ? new Version(r.Major, r.Minor, Math.Max(0, r.Build), Math.Max(0, r.Revision)) : null;   // 5.0 = 5.0.0
         }
 
         public static bool IsNewer(string candidate, string current)

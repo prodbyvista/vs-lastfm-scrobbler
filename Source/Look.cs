@@ -239,7 +239,7 @@ namespace ITunesScrobbler
                     while (n > 1 && Width(rest.Substring(0, n), scale) > max) n--;
                     int cut = rest.LastIndexOf(' ', Math.Min(n, rest.Length - 1));
                     bool word = cut >= n / 3 && cut > 0;
-                    if (!word) cut = n;
+                    if (!word) cut = !Texts.InPair(rest, n) ? n : n > 1 ? n - 1 : 2;   // never in the middle of an emoji
                     lines.Add(rest.Substring(0, cut).TrimEnd());
                     if (glue != null) glue.Add(join);
                     rest = word ? rest.Substring(cut).TrimStart() : rest.Substring(cut);
@@ -721,7 +721,7 @@ namespace ITunesScrobbler
                 if (p.X >= r.X && p.X < r.Right)
                 {
                     int best = 0;
-                    for (int i = 1; i < r.Stops.Length; i++) if (Math.Abs(r.X + r.Stops[i] - p.X) < Math.Abs(r.X + r.Stops[best] - p.X)) best = i;
+                    for (int i = 1; i < r.Stops.Length; i++) if (!Texts.InPair(r.S, i) && Math.Abs(r.X + r.Stops[i] - p.X) < Math.Abs(r.X + r.Stops[best] - p.X)) best = i;
                     return new Spot(r.X + r.Stops[best], l.Y);
                 }
             return new Spot(Math.Max(0, p.X), l.Y);
@@ -741,6 +741,8 @@ namespace ITunesScrobbler
             if (l.Y < a.Y || l.Y > b.Y) { j = 0; return false; }
             if (l.Y == a.Y) while (i < r.S.Length && r.X + r.Stops[i] < a.X) i++;
             if (l.Y == b.Y) while (j > i && r.X + r.Stops[j] > b.X) j--;
+            if (Texts.InPair(r.S, i)) i++;
+            if (Texts.InPair(r.S, j)) j--;
             return j > i;
         }
 
@@ -942,6 +944,8 @@ namespace ITunesScrobbler
     {
         string sub = "";
         bool over;
+        Color subColor = Theme.Muted;
+        public Color SubColor { set { subColor = value; Invalidate(); } }
         public string Sub { set { sub = value ?? ""; Fit(); Invalidate(); } }
 
         public VCheck(string text, bool on, string explain = "")
@@ -963,7 +967,7 @@ namespace ITunesScrobbler
             Theme.Box(g, box, Theme.Screen, false);
             if (Checked) Theme.Tick(g, box, Color.FromArgb(92, 255, 157));
             Theme.Draw(g, Text, Font, new Rectangle(25, 0, Width - 25, 17), over ? Color.White : Theme.Text);
-            if (sub != "") Theme.Draw(g, sub, Font, new Rectangle(25, 19, Width - 25, 17), Theme.Muted);
+            if (sub != "") Theme.Draw(g, sub, Font, new Rectangle(25, 19, Width - 25, 17), subColor);
             if (Focused && ShowFocusCues) using (var p = new Pen(Theme.Off) { DashStyle = DashStyle.Dot }) g.DrawRectangle(p, 22, 0, Width - 23, 17);
         }
     }

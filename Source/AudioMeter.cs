@@ -85,9 +85,9 @@ namespace ITunesScrobbler
             left = right = 0;
             // look for the player's session now and then: it appears when playback starts,
             // and a fallback to the whole output switches over once it's there
-            if ((meter == null || wholeOutput) && DateTime.UtcNow >= nextLookup)
+            if ((meter == null || wholeOutput) && Steady.Now >= nextLookup)
             {
-                nextLookup = DateTime.UtcNow.AddSeconds(2);
+                nextLookup = Steady.Now.AddSeconds(2);
                 Find();
             }
             if (meter == null) return false;

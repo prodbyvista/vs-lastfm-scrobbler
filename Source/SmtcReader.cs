@@ -39,12 +39,12 @@ namespace ITunesScrobbler
 
         static GlobalSystemMediaTransportControlsSessionManager Manager()
         {
-            if (manager == null && DateTime.UtcNow >= nextManagerTry)
+            if (manager == null && Steady.Now >= nextManagerTry)
             {
                 try { manager = Wait(GlobalSystemMediaTransportControlsSessionManager.RequestAsync()); }
                 catch (Exception ex)
                 {
-                    nextManagerTry = DateTime.UtcNow.AddMinutes(1);
+                    nextManagerTry = Steady.Now.AddMinutes(1);
                     Diag.Once("smtc-mgr", "Windows media controls unavailable: " + ex.Message);
                 }
             }
@@ -59,7 +59,8 @@ namespace ITunesScrobbler
             return a.Contains("itunes") || a.Contains("applemusic") || a.Contains("appleinc.");
         }
 
-        public static bool TryRead(out Track track, out int state, out int position)
+        // skipITunes: iTunes was asked directly already
+        public static bool TryRead(bool skipITunes, out Track track, out int state, out int position)
         {
             track = null; state = ITunesReader.StateStopped; position = 0;
             try
@@ -71,6 +72,7 @@ namespace ITunesScrobbler
                 foreach (var s in mgr.GetSessions())
                 {
                     if (!IsApplePlayer(s.SourceAppUserModelId)) continue;
+                    if (skipITunes && s.SourceAppUserModelId.IndexOf("itunes", StringComparison.OrdinalIgnoreCase) >= 0) continue;
                     // prefer a session that's actually playing
                     if (session == null || s.GetPlaybackInfo().PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing)
                         session = s;

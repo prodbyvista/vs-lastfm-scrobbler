@@ -35,9 +35,10 @@ It also shows:
   - notifications for scrobble milestones
   - your stats: today, this week, this month, this year, your streak
 
-  You don't need Last.fm Pro. Since December 2026 Last.fm only answers
-  lookups when the owner of the API key has it, so without Pro the
-  stats and milestones count the plays from this PC.
+  You don't need Last.fm Pro. Without it Last.fm doesn't let the app
+  read your old scrobbles (that's new since December 2026), so stats
+  and milestones start on the day you install it and only count what
+  you play on this PC. Everything else works the same.
 
 
 ---------------------------------------------------------------------
@@ -70,13 +71,16 @@ It also shows:
 
     If Windows shows a security warning ("Windows protected your PC"
     or "Do you want to run this file?"): click "More info" > "Run
-    anyway", or "Run". It only asks because the file came in a zip.
+    anyway", or "Run". Windows asks because the app comes from the
+    internet and isn't signed (a certificate costs money every year).
+    You don't have to trust it blindly: all the code is in Source\.
 
  3. GET YOUR OWN LAST.FM API KEY (free, one time)
     Every user needs their own key. The Settings window opens by itself
     the first time.
       a. Go to  https://www.last.fm/api/account/create
-         (log in to Last.fm if it asks)
+         ("Get an API key" in the app opens it too. Log in to
+         Last.fm if it asks)
       b. Fill in:
            Contact email ........ your email
            Application name ..... anything, e.g. "My Scrobbler"
@@ -141,15 +145,32 @@ It also shows:
        and click "New Application". Name it  Apple Music
        (that's the name Discord shows: "Listening to Apple Music").
     2. Copy its "Application ID".
-    3. Paste it into Settings > "Change app ID...", and tick
-       "Show what I'm playing".
+    3. In Settings, click "Enter app ID...", paste it there, and
+       tick "Show what I'm playing". The line below it says whether
+       it's connected.
 
   No cover on Discord for some albums (your own, for example)? Tick
   "Upload covers Discord can't find". The app then uploads the cover
   Apple Music shows, once per album, to catbox.moe. It's just the
   picture, but anyone who has the link can see it. Off by default.
+
   The Discord desktop app must be running, and in Discord:
   Settings > Activity Privacy > "Share your detected activities" on.
+
+
+---------------------------------------------------------------------
+ WHAT GETS SENT WHERE
+---------------------------------------------------------------------
+  Last.fm ........ the songs you play, with your login
+  Apple .......... artist, album or song name, to look up a cover
+                   when Apple Music didn't give the app one
+  GitHub ......... asks for the newest version when the app starts
+                   (can be switched off in Settings)
+  Discord ........ the song that's playing, to the Discord app on
+                   your PC (only if you switch it on)
+  catbox.moe ..... covers, as public links (only if you switch it on)
+
+  Nothing goes to Vista, and there's no tracking.
 
 
 ---------------------------------------------------------------------
@@ -159,8 +180,9 @@ It also shows:
   Install.bat                 builds the app; run it again after updates
   Source\                     the app's code
   Data\                       your settings, saved scrobbles, log
-                              (your key and login are encrypted, only
-                              your Windows account can read them)
+                              (your shared secret and login are
+                              encrypted, only your Windows account can
+                              read them)
   README.txt                  this file
   LICENSE.txt                 MIT license: free to use, change and share,
                               as long as the copyright notice stays
@@ -189,8 +211,13 @@ It also shows:
  REMOVING IT
 ---------------------------------------------------------------------
   1. Settings: untick "Start with Windows", then OK.
-  2. Right-click the tray icon > exit.
+  2. Right-click the tray icon > Exit.
   3. Delete the folder.
+  4. If you like, take away its access to your account:
+     https://www.last.fm/settings/applications
+  The only thing left on the PC is a small entry in the registry with
+  the app's name and icon for its notifications:
+     HKEY_CURRENT_USER\Software\Classes\AppUserModelId
 
 
 ---------------------------------------------------------------------
@@ -210,9 +237,9 @@ It also shows:
 
   "Nothing gets scrobbled"
      - Is the dot red? Open Settings and connect again (step 4).
-     - Is it grey? Right-click > untick "pause scrobbling".
+     - Is it grey? Right-click > "Resume scrobbling".
      - Songs shorter than 30 seconds are never scrobbled (Last.fm rule).
-     - Right-click > log... shows what's going on. "Write diagnostics"
+     - Right-click > "Log" shows what's going on. "Write diagnostics"
        adds a full report you can send to Vista.
 
   "No tray icon"

@@ -22,7 +22,7 @@ using Microsoft.Win32;
 [assembly: System.Reflection.AssemblyDescription("Scrobbles Apple Music and iTunes to Last.fm")]
 [assembly: System.Reflection.AssemblyCompany("V")]
 [assembly: System.Reflection.AssemblyCopyright("V, 2026")]
-[assembly: System.Reflection.AssemblyVersion("4.3.0.0")]
+[assembly: System.Reflection.AssemblyVersion("5.0.0.0")]
 
 namespace ITunesScrobbler
 {
@@ -54,11 +54,23 @@ namespace ITunesScrobbler
         public static string Dir { get { return Path.Combine(AppDir, "Data"); } }
 
         // Called once at startup: create Data\ and move files left in the app folder by older versions.
-        public static void PrepareFolders()
+        // Returns what's wrong when the app can't save anything here, or null.
+        public static string PrepareFolders()
         {
             try
             {
                 Directory.CreateDirectory(Dir);
+                string test = Path.Combine(Dir, "write-test.tmp");
+                File.WriteAllText(test, "ok");
+                File.Delete(test);
+            }
+            catch (Exception ex)
+            {
+                return "The app can't save its files in this folder:\n" + AppDir + "\n\n" + ex.Message +
+                    "\n\nMove the whole folder somewhere else (not into Program Files) and start the app again.";
+            }
+            try
+            {
                 foreach (var name in new[] { "settings.ini", "queue.txt", "durations.txt" })
                 {
                     string src = Path.Combine(AppDir, name), dst = Path.Combine(Dir, name);
@@ -69,6 +81,7 @@ namespace ITunesScrobbler
                 if (File.Exists(oldLog)) File.Delete(oldLog);
             }
             catch { }
+            return null;
         }
         static string OldDir { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "iTunesScrobbler"); } }
         static string FilePath { get { return Path.Combine(Dir, "settings.ini"); } }
@@ -89,20 +102,21 @@ namespace ITunesScrobbler
             catch { return ""; }
         }
 
+        // Throws when the file is there but can't be read. Starting with empty settings would later save them over the good ones.
         public static Settings Load()
         {
             var st = new Settings();
-            try
             {
                 // one-time move from the old %APPDATA% location
                 string old = Path.Combine(OldDir, "settings.ini");
-                if (!File.Exists(FilePath) && File.Exists(old))
+                if (!File.Exists(FilePath) && !File.Exists(FilePath + ".tmp") && File.Exists(old))
                 {
                     File.Copy(old, FilePath);
                     try { Directory.Delete(OldDir, true); } catch { }
                 }
-                if (!File.Exists(FilePath)) return st;
-                foreach (var line in File.ReadAllLines(FilePath))
+                var lines = SafeFile.Read(FilePath, 10000);
+                if (lines == null) return st;
+                foreach (var line in lines)
                 {
                     int i = line.IndexOf('=');
                     if (i <= 0) continue;
@@ -128,17 +142,34 @@ namespace ITunesScrobbler
                     else if (k == "LocalMilestoneAt") long.TryParse(v, out st.LocalMilestoneAt);
                 }
             }
-            catch (Exception ex) { Log.Write("Settings load failed: " + ex.Message); }
+            if (st.MilestoneEvery <= 0) st.MilestoneEvery = 5000;
+            if (st.ArtistMilestoneEvery <= 0) st.ArtistMilestoneEvery = 500;
             Log.VerboseEnabled = st.VerboseLog;
             return st;
         }
 
         static readonly object SaveGate = new object();
+        static bool saveFailed;
+        public static Action<string> Problem;   // told once when saving stops working
 
-        public void Save()
+        public bool Save()
         {
+            string error;
             lock (SaveGate)
-            File.WriteAllLines(FilePath, new[] {
+            {
+                try { Write(); saveFailed = false; return true; }
+                catch (Exception ex) { error = ex.Message; }
+                if (saveFailed) return false;
+                saveFailed = true;
+            }
+            Log.Write("Settings save failed: " + error);
+            if (Problem != null) Problem("The settings couldn't be saved: " + error);
+            return false;
+        }
+
+        void Write()
+        {
+            SafeFile.Write(FilePath, new[] {
                 "ApiKey=" + ApiKey,
                 "ApiSecret=" + Protect(ApiSecret),
                 "SessionKey=" + Protect(SessionKey),
@@ -194,6 +225,8 @@ namespace ITunesScrobbler
         // Codes that mean "try again later" rather than "this request is bad"
         public bool Transient { get { return Code == 0 || Code == 11 || Code == 16 || Code == 29; } }
         public bool BadSession { get { return Code == 9 || Code == 4 || Code == 14; } }
+        public bool BadKey { get { return Code == 10 || Code == 26; } }
+        public bool BadSong { get { return Code == 6 || Code == 7; } }   // something is wrong with what was sent
     }
 
     partial class LastFm
@@ -220,7 +253,7 @@ namespace ITunesScrobbler
             var p = new SortedDictionary<string, string>(StringComparer.Ordinal);
             p["method"] = method;
             p["api_key"] = key;
-            foreach (var kv in args) if (!string.IsNullOrEmpty(kv.Value)) p[kv.Key] = kv.Value;
+            foreach (var kv in args) if (!string.IsNullOrEmpty(kv.Value)) p[kv.Key] = Texts.Whole(kv.Value);
             p["api_sig"] = Sign(p);
 
             string body = string.Join("&", p.Select(kv => kv.Key + "=" + Uri.EscapeDataString(kv.Value)));
@@ -303,6 +336,8 @@ namespace ITunesScrobbler
             Call("track.updateNowPlaying", TrackArgs(t, sk), true);
         }
 
+        public const string LimitReached = "daily scrobble limit reached";   // not the song's fault: it can be sent tomorrow
+
         // returns the items Last.fm accepted but ignored: index -> reason
         public Dictionary<int, string> ScrobbleBatch(List<Pending> items, string sk)
         {
@@ -330,9 +365,9 @@ namespace ITunesScrobbler
                 if (ign == null || ign.GetAttribute("code") == "0" || ign.GetAttribute("code") == "") continue;
                 string code = ign.GetAttribute("code");
                 string why = code == "1" ? "artist ignored by last.fm" : code == "2" ? "track ignored by last.fm" : code == "3" ? "too old"
-                           : code == "4" ? "timestamp in the future" : code == "5" ? "daily scrobble limit reached" : "ignored (code " + code + ")";
+                           : code == "4" ? "timestamp in the future" : code == "5" ? LimitReached : "ignored (code " + code + ")";
                 ignored[i] = why;
-                Log.Write("Last.fm refused a scrobble (" + why + "): " + nodes[i].SelectSingleNode("artist").InnerText + " - " + nodes[i].SelectSingleNode("track").InnerText);
+                if (why != LimitReached && i < items.Count) Log.Write("Last.fm refused a scrobble (" + why + "): " + items[i].Track);
             }
             return ignored;
         }
@@ -434,13 +469,20 @@ namespace ITunesScrobbler
         public string Id = "";
         public override string ToString() { return Artist + " - " + Name; }
 
+        // The same song? iTunes and the Windows media controls number songs differently, and the length can come late or be
+        // a second off, so the numbers alone don't decide.
+        public bool Same(Track t)
+        {
+            return Id == t.Id || (Artist == t.Artist && Name == t.Name && (Duration <= 0 || t.Duration <= 0 || Math.Abs(Duration - t.Duration) <= 2));
+        }
+
         // Apple Music sometimes packs "Artist — Album" into the artist (and album artist) field,
         // and switches between that and the separate fields mid-song. Always split it apart.
         const string Sep = " \u2014 ";   // " — "
         public void Normalize()
         {
-            Artist = (Artist ?? "").Trim(); Name = (Name ?? "").Trim();
-            Album = (Album ?? "").Trim(); AlbumArtist = (AlbumArtist ?? "").Trim();
+            Artist = Texts.Tag(Artist); Name = Texts.Tag(Name);
+            Album = Texts.Tag(Album); AlbumArtist = Texts.Tag(AlbumArtist);
 
             int i = Artist.IndexOf(Sep, StringComparison.Ordinal);
             if (i > 0)
@@ -474,8 +516,8 @@ namespace ITunesScrobbler
                 try { if (!itunes.HasExited) return true; } catch { }
                 itunes.Dispose(); itunes = null; nextScan = DateTime.MinValue;
             }
-            if (DateTime.UtcNow < nextScan) return false;
-            nextScan = DateTime.UtcNow.AddSeconds(15);
+            if (Steady.Now < nextScan) return false;
+            nextScan = Steady.Now.AddSeconds(15);
             foreach (var p in Process.GetProcessesByName("iTunes"))
             {
                 bool ok = false;
@@ -489,10 +531,20 @@ namespace ITunesScrobbler
         public static bool TryRead(out Track track, out int state, out int position)
         {
             track = null; state = StateStopped; position = 0;
-            if (ITunesProcessRunning() && TryReadCom(out track, out state, out position)) { Source = "iTunes"; return true; }
+            bool itunesOk = ITunesProcessRunning() && TryReadCom(out track, out state, out position);
+            if (itunesOk && state == StatePlaying) { Source = "iTunes"; return true; }
 #if SMTC
-            if (SmtcReader.TryRead(out track, out state, out position)) { Source = "Windows media controls"; return true; }
+            // iTunes may just be open while Apple Music plays
+            Track t; int s, p;
+            if (SmtcReader.TryRead(itunesOk, out t, out s, out p) && (!itunesOk || s == StatePlaying))
+            {
+                track = t; state = s; position = p;
+                Source = "Windows media controls";
+                return true;
+            }
 #endif
+            if (itunesOk) { Source = "iTunes"; return true; }
+            track = null; state = StateStopped; position = 0;
             Source = "";
             return false;
         }
@@ -521,6 +573,7 @@ namespace ITunesScrobbler
                 track.Duration = (int)t.Duration;
                 track.TrackNumber = (int)t.TrackNumber;
                 try { track.Id = ((int)t.TrackDatabaseID).ToString(); } catch { track.Id = track.ToString() + "|" + track.Duration; }
+                track.Normalize();
                 position = (int)it.PlayerPosition;
                 return true;
             }
@@ -622,8 +675,7 @@ namespace ITunesScrobbler
         double playedSeconds;
         bool scrobbled, nowPlayingSent;
         int lastPos = -1;
-        DateTime lastTick = DateTime.UtcNow;
-        bool sessionWarned;
+        DateTime lastTick = Steady.Now, lostAt = DateTime.MinValue;   // lostAt: since when the player can't be read
         bool notFoundLogged;
 
         public Engine(Func<Settings> s, Action<string> statusCb, Action<string> balloonCb, Action<Toast> notifyCb)
@@ -632,6 +684,7 @@ namespace ITunesScrobbler
             Milestones = new Milestones(s, notifyCb);
             Queue.SessionProblem = SessionProblem;
             Queue.Sent = n => Milestones.Soon();
+            Login.Renewed = Queue.Retry;
         }
 
         public static long Now() { return (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds; }
@@ -651,13 +704,13 @@ namespace ITunesScrobbler
         }
 
         volatile bool reading;
-        DateTime lastPlaying = DateTime.UtcNow, nextRead = DateTime.MinValue;
+        DateTime lastPlaying = Steady.Now, nextRead = DateTime.MinValue;
 
         // The player is asked on a worker thread (it can take a moment to answer, and the popup's meter and the
         // windows shouldn't stutter meanwhile); 'ui' runs the rest on the UI thread again.
         public void Tick(Action<Action> ui)
         {
-            var now = DateTime.UtcNow;
+            var now = Steady.Now;
             // nothing played for 5 minutes: every other poll is enough
             if (reading || now < nextRead) return;
             nextRead = now - lastPlaying > TimeSpan.FromMinutes(5) ? now.AddSeconds(8) : DateTime.MinValue;
@@ -667,6 +720,7 @@ namespace ITunesScrobbler
                 Track t = null; int state = 0, pos = 0; bool ok = false;
                 try { ok = ITunesReader.TryRead(out t, out state, out pos); }
                 catch (Exception ex) { Diag.Once("read:" + ex.GetType().Name, "Reading the player failed: " + ex.Message); }
+                LocalPlays.SaveWaiting();
                 try
                 {
                     ui(() =>
@@ -684,7 +738,7 @@ namespace ITunesScrobbler
 
         void PlaybackTick(Settings st, bool ok, Track t, int state, int pos)
         {
-            var nowUtc = DateTime.UtcNow;
+            var nowUtc = Steady.Now;
             double dt = (nowUtc - lastTick).TotalSeconds;
             lastTick = nowUtc;
             if (dt > 15) dt = 15;   // PC slept, etc.
@@ -697,9 +751,17 @@ namespace ITunesScrobbler
                 if (!ok)
                 {
                     if (!notFoundLogged) { notFoundLogged = true; ThreadPool.QueueUserWorkItem(_ => { try { Diag.WriteReport(); } catch { } }); }   // explain why, once
-                    status("No player found (iTunes / Apple Music)" + Queued()); ResetCurrent();
+                    status("No player found (iTunes / Apple Music)" + Queued());
+                    // One failed read (iTunes shows a dialog, Windows is slow) doesn't end the song: forgetting it would
+                    // scrobble it twice. A song that was already scrobbled is remembered for as long as it takes.
+                    if (lostAt == DateTime.MinValue) lostAt = nowUtc;
+                    if (!scrobbled && nowUtc - lostAt > TimeSpan.FromMinutes(10)) ResetCurrent();
                 }
-                else status((current != null ? "Paused: " + current : "Not playing") + Queued());
+                else
+                {
+                    if (t != null && current != null && current.Same(t) && pos >= lastPos - 10) lostAt = DateTime.MinValue;   // still where it was
+                    status((current != null ? "Paused: " + current : "Not playing") + Queued());
+                }
                 return;
             }
 
@@ -707,9 +769,11 @@ namespace ITunesScrobbler
             lastPlaying = nowUtc;
             if (t.Artist == "" || t.Name == "") { status("Playing (no artist/title tag)"); Discord.Update(st, null, false, 0); return; }
 
-            bool newTrack = current == null || current.Id != t.Id;
+            bool newTrack = current == null || !current.Same(t);
             // Same track restarted (repeat-one or jumped back to start after it had been playing)
-            bool restarted = !newTrack && lastPos > 10 && pos < 5 && pos < lastPos - 10;
+            double since = lostAt == DateTime.MinValue ? dt : Math.Min(30, (nowUtc - lostAt).TotalSeconds + 5);   // since the player was last seen
+            lostAt = DateTime.MinValue;
+            bool restarted = !newTrack && lastPos > 10 && pos < lastPos - 10 && pos <= Math.Max(5, since + 1);
 
             if (newTrack || restarted)
             {
@@ -722,7 +786,8 @@ namespace ITunesScrobbler
             }
             else
             {
-                playedSeconds += dt;
+                if (current.Duration <= 0 && t.Duration > 0) current = t;   // the length came later
+                if (!st.Paused) playedSeconds += dt;                        // what's played while paused doesn't count
             }
             lastPos = pos;
 
@@ -771,14 +836,12 @@ namespace ITunesScrobbler
 
         void ResetCurrent() { current = null; lastPos = -1; }
 
-        public void SessionOk() { sessionWarned = false; }
-        public bool SessionBad { get { return sessionWarned; } }
-
-        void SessionProblem()
+        // kind: "login" or "key"
+        void SessionProblem(string kind)
         {
-            if (sessionWarned) return;
-            sessionWarned = true;
-            balloon("Last.fm rejected the login. Open Settings and click 'Connect to Last.fm' again. Scrobbles are kept until then.");
+            if (Login.Problem == kind) return;
+            Login.Problem = kind;
+            balloon("Last.fm rejected the " + (kind == "key" ? "API key" : "login") + ". Open Settings and click \"Connect to Last.fm\". Scrobbles are kept until then.");
         }
 
         void Safe(Action a, string what)
@@ -787,7 +850,7 @@ namespace ITunesScrobbler
             catch (LastFmException ex)
             {
                 Log.Write(what + " failed: " + ex.Code + " " + ex.Message);
-                if (ex.BadSession) SessionProblem();
+                if (ex.BadSession) SessionProblem("login"); else if (ex.BadKey) SessionProblem("key");
             }
             catch (Exception ex) { Log.Write(what + " error: " + ex.Message); }
         }
@@ -859,10 +922,11 @@ namespace ITunesScrobbler
 
         readonly Control invoker = new Control();
 
-        public TrayApp()
+        public TrayApp(Settings loaded)
         {
             var h = invoker.Handle;   // create handle on the UI thread so BeginInvoke works
-            st = Settings.Load();
+            st = loaded;
+            Settings.Problem = Balloon;
             icon = LoadIcon();
             Covers.Init(() => st);
             LocalPlays.Load();
@@ -1015,8 +1079,7 @@ namespace ITunesScrobbler
                 { "about", () => new AboutForm(st, icon) },
             };
             appWin = new AppWindow(icon, pages);
-            // settings may have changed (saved on the settings tab, or the log's verbose switch)
-            appWin.FormClosed += (s, e) => { appWin = null; st = Settings.Load(); UpdatePauseText(); engine.SessionOk(); };
+            appWin.FormClosed += (s, e) => { appWin = null; };
             WindowStatus();
             appWin.ShowTab(name);
             appWin.Show();
@@ -1042,7 +1105,7 @@ namespace ITunesScrobbler
             // what the scrobbler is doing decides the icon badge and the tooltip
             TrayState state;
             int queued = engine != null ? engine.Queue.Count : 0;
-            if (!st.IsConfigured || (engine != null && engine.SessionBad)) { state = TrayState.NotLoggedIn; text = "Not connected · open Settings"; }
+            if (!st.IsConfigured || Login.Problem != "") { state = TrayState.NotLoggedIn; text = "Not connected · open Settings"; }
             else if (st.Paused) { state = TrayState.Paused; text = "Scrobbling paused"; }
             else if (engine != null && engine.Queue.Offline && queued > 0) { state = TrayState.Offline; text = "Offline · " + queued + (queued == 1 ? " scrobble" : " scrobbles") + " queued"; }
             else if (engine != null && engine.NowPlaying != null) state = TrayState.Playing;
@@ -1110,6 +1173,7 @@ namespace ITunesScrobbler
             try { engine.Discord.Shutdown(); } catch { }
             tray.Visible = false;
             tray.Dispose();
+            LocalPlays.SaveWaiting();
             Log.Write("Exited");
             base.ExitThreadCore();
         }
@@ -1119,7 +1183,7 @@ namespace ITunesScrobbler
     // Update both with every release (lower case, like the rest of the app).
     static class PatchNotes
     {
-        public const string Summary = "New look, works without Last.fm Pro again, fixed covers. Wraps and friends are gone.";
+        public const string Summary = "New look, works without Last.fm Pro again, lots of fixes. Wraps and friends are gone.";
         public static readonly string[] Lines =
         {
             "new look, based on old game menus and green monitors",
@@ -1129,6 +1193,8 @@ namespace ITunesScrobbler
             "new setting that uploads missing covers for discord (off by default)",
             "removed wraps and friends",
             "runs lighter in the background",
+            "fixed songs getting lost or scrobbled twice in rare cases",
+            "an update that fails doesn't delete the app anymore",
             "fixed wrong covers",
             "fixed the popup showing up at random",
         };
@@ -1136,7 +1202,7 @@ namespace ITunesScrobbler
 
     static class Program
     {
-        public const string Version = "4.3";
+        public const string Version = "5.0";
 
         [STAThread]
         static void Main()
@@ -1146,11 +1212,19 @@ namespace ITunesScrobbler
             {
                 if (!created) { MessageBox.Show("V's Last.fm Scrobbler is already running (see the tray)."); return; }
                 ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; // TLS 1.2
-                Settings.PrepareFolders();
-                Startup.MigrateOldEntry();
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-                Application.Run(new TrayApp());
+                string problem = Settings.PrepareFolders();
+                if (problem != null) { MessageBox.Show(problem, "V's Last.fm Scrobbler"); return; }
+                Settings st;
+                try { st = Settings.Load(); }
+                catch (Exception ex)
+                {
+                    MessageBox.Show("The settings couldn't be read, maybe another program is using the file. Nothing was changed: start the app again in a moment.\n\n" + ex.Message, "V's Last.fm Scrobbler");
+                    return;
+                }
+                Startup.MigrateOldEntry();
+                Application.Run(new TrayApp(st));
             }
         }
     }

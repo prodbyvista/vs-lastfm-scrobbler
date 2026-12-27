@@ -20,6 +20,7 @@ namespace ITunesScrobbler
     {
         public Track Track;
         public long Timestamp;
+        public int Tries, Fails;   // sent on its own and not accepted; the same while other songs were
     }
 
     // ================================================================ offline queue
@@ -35,7 +36,7 @@ namespace ITunesScrobbler
         int backoffSeconds = 30;
         bool offline;
 
-        public Action SessionProblem;      // login rejected
+        public Action<string> SessionProblem;   // "login" or "key" rejected
         public Action<int> Sent;           // n scrobbles accepted
 
         static string FilePath { get { return Path.Combine(Settings.Dir, "queue.txt"); } }
@@ -43,61 +44,82 @@ namespace ITunesScrobbler
         public int Count { get { lock (gate) return items.Count; } }
         public bool Offline { get { return offline; } }
 
-        public ScrobbleQueue()
+        public ScrobbleQueue() { lock (gate) LoadLocked(300); }
+
+        // false = the file is there but can't be read right now. It isn't written either until that worked.
+        bool loaded;
+        bool LoadLocked(int waitMs)
         {
+            if (loaded) return true;
             try
             {
-                if (!File.Exists(FilePath)) return;
-                foreach (var line in File.ReadAllLines(FilePath, Encoding.UTF8))
+                var lines = SafeFile.Read(FilePath, waitMs) ?? new string[0];
+                var added = items.ToList();
+                items.Clear();
+                foreach (var line in lines)
                 {
                     var f = line.Split('\t');
                     if (f.Length < 7) continue;
                     long ts; int dur, num;
-                    if (!long.TryParse(f[0], out ts)) continue;
+                    if (!long.TryParse(f[0], out ts) || !SafeFile.GoodTime(ts)) continue;
                     int.TryParse(f[5], out dur); int.TryParse(f[6], out num);
                     var t = new Track { Artist = f[1], Name = f[2], Album = f[3], AlbumArtist = f[4], Duration = dur, TrackNumber = num };
                     t.Normalize();   // fixes entries queued by older versions
                     items.Add(new Pending { Track = t, Timestamp = ts });
                 }
                 if (items.Count > 0) Log.Write("Loaded " + items.Count + " queued scrobble(s) from queue.txt");
+                items.AddRange(added);
+                loaded = true;
             }
-            catch (Exception ex) { Log.Write("Queue load failed: " + ex.Message); }
+            catch (Exception ex) { Diag.Once("queue-load", "Queue can't be read right now, trying again: " + ex.Message); }
+            return loaded;
         }
 
         static string Clean(string s) { return (s ?? "").Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' '); }
 
         void SaveLocked()
         {
+            if (!LoadLocked(100)) return;
             try
             {
-                var lines = items.Select(p => p.Timestamp + "\t" + Clean(p.Track.Artist) + "\t" + Clean(p.Track.Name) + "\t" +
-                    Clean(p.Track.Album) + "\t" + Clean(p.Track.AlbumArtist) + "\t" + p.Track.Duration + "\t" + p.Track.TrackNumber).ToArray();
-                string tmp = FilePath + ".tmp";
-                File.WriteAllLines(tmp, lines, new UTF8Encoding(false));
-                if (File.Exists(FilePath)) File.Delete(FilePath);
-                File.Move(tmp, FilePath);
+                SafeFile.Write(FilePath, items.Select(p => p.Timestamp + "\t" + Clean(p.Track.Artist) + "\t" + Clean(p.Track.Name) + "\t" +
+                    Clean(p.Track.Album) + "\t" + Clean(p.Track.AlbumArtist) + "\t" + p.Track.Duration + "\t" + p.Track.TrackNumber).ToArray());
             }
             catch (Exception ex) { Log.Write("Queue save failed: " + ex.Message); }
         }
 
+        static bool SamePlay(Pending a, Pending b) { return a.Timestamp == b.Timestamp && a.Track.Artist == b.Track.Artist && a.Track.Name == b.Track.Name; }
+
         public void Add(Pending p)
         {
             p.Track.Normalize();
-            lock (gate) { items.Add(p); SaveLocked(); nextAttempt = DateTime.MinValue; }
+            lock (gate)
+            {
+                if (items.Any(x => SamePlay(x, p))) return;
+                items.Add(p); SaveLocked(); nextAttempt = DateTime.MinValue;
+            }
             History.Queued(p);
             Log.Verbose("Queued: " + p.Track);
         }
 
+        // connected again: don't wait for the next attempt
+        public void Retry() { nextAttempt = DateTime.MinValue; backoffSeconds = 30; }
+
         public void Tick(Settings st)
         {
-            if (busy || !st.IsConfigured || st.Paused || DateTime.UtcNow < nextAttempt || Count == 0) return;
+            if (busy || !st.IsConfigured || st.Paused || Steady.Now < nextAttempt || (loaded && Count == 0)) return;
             busy = true;
             var api = new LastFm(st.ApiKey, st.ApiSecret);
             string sk = st.SessionKey;
             ThreadPool.QueueUserWorkItem(_ =>
             {
-                try { Flush(api, sk); }
-                catch (Exception ex) { Log.Write("Queue flush error: " + ex.Message); nextAttempt = DateTime.UtcNow.AddSeconds(60); }
+                try
+                {
+                    bool ok;
+                    lock (gate) ok = LoadLocked(100);
+                    if (ok) Flush(api, sk); else nextAttempt = Steady.Now.AddSeconds(30);
+                }
+                catch (Exception ex) { Log.Write("Queue flush error: " + ex.Message); nextAttempt = Steady.Now.AddSeconds(60); }
                 finally { busy = false; }
             });
         }
@@ -107,80 +129,149 @@ namespace ITunesScrobbler
             lock (gate) { foreach (var p in done) items.Remove(p); SaveLocked(); }
         }
 
+        void Refuse(Pending p, string why)
+        {
+            Remove(new[] { p });
+            History.Refused(p, why);
+        }
+
         void Flush(LastFm api, string sk)
         {
             while (true)
             {
-                List<Pending> batch;
+                List<Pending> batch, tooOld;
                 long now = Engine.Now();
                 lock (gate)
                 {
-                    var tooOld = items.Where(p => now - p.Timestamp > MaxAgeSeconds).ToList();
-                    foreach (var p in tooOld) { items.Remove(p); History.Refused(p, "older than 14 days"); Log.Write("Dropped (older than 14 days, Last.fm won't accept it): " + p.Track); }
-                    if (tooOld.Count > 0) SaveLocked();
+                    tooOld = items.Where(p => now - p.Timestamp > MaxAgeSeconds).ToList();
+                    if (tooOld.Count > 0) { items.RemoveAll(p => tooOld.Contains(p)); SaveLocked(); }
                     batch = items.OrderBy(p => p.Timestamp).Take(50).ToList();
+                }
+                if (tooOld.Count > 0)
+                {
+                    History.Refused(tooOld, "older than 14 days");
+                    Log.Write("Dropped " + tooOld.Count + " scrobble(s) older than 14 days, Last.fm doesn't accept those: " + string.Join(" | ", tooOld.Take(20).Select(p => p.Track.ToString())) + (tooOld.Count > 20 ? " ..." : ""));
                 }
                 if (batch.Count == 0) return;
 
+                try { if (!Deliver(api, sk, batch)) return; }
+                catch (LastFmException ex)
+                {
+                    if (Stop(ex) || !OneByOne(api, sk, batch, ex)) return;
+                }
+            }
+        }
+
+        // Sends these songs. False = Last.fm takes no more for now (the rest stays queued).
+        bool Deliver(LastFm api, string sk, List<Pending> batch)
+        {
+            var ignored = api.ScrobbleBatch(batch, sk);
+            var done = new List<Pending>();
+            for (int i = 0; i < batch.Count; i++)
+            {
+                string why;
+                if (!ignored.TryGetValue(i, out why) || why != LastFm.LimitReached) done.Add(batch[i]);
+            }
+            Remove(done);
+            for (int i = 0; i < batch.Count; i++)
+            {
+                string why;
+                if (!ignored.TryGetValue(i, out why)) History.Sent(batch[i]);
+                else if (why != LastFm.LimitReached) History.Refused(batch[i], why);
+            }
+            backoffSeconds = 30;
+            Login.Problem = "";
+            if (offline) { offline = false; Log.Write("Last.fm reachable again, sent " + done.Count + " queued scrobble(s)"); }
+            if (done.Count > 0)
+            {
+                Log.Verbose("Scrobbled " + done.Count + ": " + string.Join(" | ", done.Select(p => p.Track.ToString())));
+                if (Sent != null) Sent(done.Count);
+            }
+            if (done.Count == batch.Count) return true;
+            Log.Write("Last.fm's daily scrobble limit is reached: " + (batch.Count - done.Count) + " scrobble(s) wait and are tried again every hour");
+            nextAttempt = Steady.Now.AddHours(1);
+            return false;
+        }
+
+        // Errors that aren't about the songs: everything stays queued and is tried again later.
+        bool Stop(LastFmException ex)
+        {
+            if (ex.BadSession || ex.BadKey)
+            {
+                Log.Write("Scrobbling paused - Last.fm rejected the " + (ex.BadKey ? "API key" : "login") + " (" + ex.Message + ")");
+                if (SessionProblem != null) SessionProblem(ex.BadKey ? "key" : "login");
+                nextAttempt = Steady.Now.AddMinutes(5);
+                return true;
+            }
+            if (ex.Code == LastFmPro.Code)
+            {
+                // scrobbling is free for existing keys; if Last.fm ever refuses it, keep the plays instead of dropping them
+                Diag.Once("scrobble-pro", "Last.fm refuses scrobbles from this API key (" + ex.Message + "). They stay queued.");
+                nextAttempt = Steady.Now.AddHours(1);
+                return true;
+            }
+            if (!ex.Transient) return false;
+            Later(ex);
+            return true;
+        }
+
+        void Later(LastFmException ex)
+        {
+            if (!offline) { offline = true; Log.Write("Last.fm unreachable (" + ex.Message + "), keeping scrobbles in the queue until it's back"); }
+            nextAttempt = Steady.Now.AddSeconds(backoffSeconds);
+            backoffSeconds = Math.Min(backoffSeconds * 2, 900);
+        }
+
+        // Last.fm didn't take a batch, and it isn't clear why. Each song is sent on its own: only when others get through
+        // is it the song's fault. If none does, it's Last.fm (or the key), and nothing is dropped.
+        bool OneByOne(LastFm api, string sk, List<Pending> batch, LastFmException first)
+        {
+            if (batch.Count > 1) Log.Write("Batch rejected (" + first.Code + " " + first.Message + "), sending one at a time");
+            var bad = new List<KeyValuePair<Pending, LastFmException>>();
+            int sent = 0;
+            foreach (var p in batch.OrderBy(x => x.Tries).ThenBy(x => x.Timestamp).ToList())
+            {
                 try
                 {
-                    var ignored = api.ScrobbleBatch(batch, sk);
-                    Remove(batch);
-                    for (int i = 0; i < batch.Count; i++)
-                    {
-                        string why;
-                        if (ignored.TryGetValue(i, out why)) History.Refused(batch[i], why); else History.Sent(batch[i]);
-                    }
-                    backoffSeconds = 30;
-                    if (offline) { offline = false; Log.Write("Last.fm reachable again, sent " + batch.Count + " queued scrobble(s)"); }
-                    Log.Verbose("Scrobbled " + batch.Count + ": " + string.Join(" | ", batch.Select(p => p.Track.ToString())));
-                    if (Sent != null) Sent(batch.Count);
+                    if (!Deliver(api, sk, new List<Pending> { p })) return false;
+                    sent++;
                 }
                 catch (LastFmException ex)
                 {
-                    if (ex.BadSession)
-                    {
-                        Log.Write("Scrobbling paused - Last.fm rejected the login (" + ex.Message + ")");
-                        if (SessionProblem != null) SessionProblem();
-                        nextAttempt = DateTime.UtcNow.AddMinutes(5);
-                        return;
-                    }
-                    if (ex.Code == LastFmPro.Code)
-                    {
-                        // scrobbling is free for existing keys; if Last.fm ever refuses it, keep the plays instead of dropping them
-                        Diag.Once("scrobble-pro", "Last.fm refuses scrobbles from this API key (" + ex.Message + "). They stay queued.");
-                        nextAttempt = DateTime.UtcNow.AddHours(1);
-                        return;
-                    }
-                    if (ex.Transient)
-                    {
-                        if (!offline) { offline = true; Log.Write("Last.fm unreachable (" + ex.Message + "), keeping scrobbles in the queue until it's back"); }
-                        nextAttempt = DateTime.UtcNow.AddSeconds(backoffSeconds);
-                        backoffSeconds = Math.Min(backoffSeconds * 2, 900);
-                        return;
-                    }
-                    // A permanent error. Find the bad entry by sending one at a time.
-                    Log.Write("Batch rejected (" + ex.Code + " " + ex.Message + "), retrying individually");
-                    foreach (var p in batch)
-                    {
-                        try
-                        {
-                            var ign1 = api.ScrobbleBatch(new List<Pending> { p }, sk);
-                            Remove(new[] { p });
-                            if (ign1.Count > 0) History.Refused(p, ign1.Values.First()); else History.Sent(p);
-                            Log.Verbose("Scrobbled: " + p.Track);
-                            if (Sent != null) Sent(1);
-                        }
-                        catch (LastFmException e2)
-                        {
-                            if (e2.Transient || e2.BadSession) { nextAttempt = DateTime.UtcNow.AddSeconds(60); return; }
-                            Remove(new[] { p });
-                            History.Refused(p, e2.Message.ToLowerInvariant());
-                            Log.Write("Dropped (Last.fm error " + e2.Code + " " + e2.Message + "): " + p.Track);
-                        }
-                    }
+                    if (Stop(ex)) return false;
+                    p.Tries++;
+                    bad.Add(new KeyValuePair<Pending, LastFmException>(p, ex));
+                    if (sent > 0 || bad.Count < 5) continue;
+                    // five in a row: does anything get through at all? The newest song outside this batch decides.
+                    Pending other;
+                    lock (gate) other = items.Where(x => !batch.Contains(x)).OrderByDescending(x => x.Timestamp).FirstOrDefault();
+                    if (other == null) break;
+                    try { if (!Deliver(api, sk, new List<Pending> { other })) return false; sent++; }
+                    catch (LastFmException ex2) { if (Stop(ex2)) return false; break; }
                 }
             }
+            if (sent == 0)
+            {
+                var ex = bad[0].Value;
+                if (bad.All(b => b.Key.Fails > 0))
+                {
+                    // only songs are left that failed while others got through: nothing is wrong with Last.fm or the key
+                    nextAttempt = Steady.Now.AddMinutes(30);
+                    return false;
+                }
+                if (ex.Code == 13 && SessionProblem != null) SessionProblem("key");   // the shared secret is wrong
+                Later(ex);
+                return false;
+            }
+            bool left = false;
+            foreach (var b in bad)
+            {
+                if (!b.Value.BadSong && ++b.Key.Fails < 3) { left = true; continue; }
+                Log.Write("Dropped (Last.fm error " + b.Value.Code + " " + b.Value.Message + "): " + b.Key.Track);
+                Refuse(b.Key, b.Value.Message.ToLowerInvariant());
+            }
+            if (left) nextAttempt = Steady.Now.AddSeconds(60);
+            return !left;
         }
     }
 
@@ -191,22 +282,22 @@ namespace ITunesScrobbler
     {
         readonly Func<Settings> settings;
         readonly Action<Toast> notify;
-        DateTime nextCheck = DateTime.UtcNow.AddSeconds(20);
+        DateTime nextCheck = Steady.Now.AddSeconds(20);
         volatile bool busy;
 
         public Milestones(Func<Settings> s, Action<Toast> notifyCb) { settings = s; notify = notifyCb; }
 
         // after one of our own scrobbles, check sooner
         volatile bool fresh = true;   // something new was scrobbled since the last check (true at start: catch up once)
-        public void Soon() { fresh = true; var t = DateTime.UtcNow.AddSeconds(15); if (t < nextCheck) nextCheck = t; }
+        public void Soon() { fresh = true; var t = Steady.Now.AddSeconds(15); if (t < nextCheck) nextCheck = t; }
 
         public void Tick()
         {
             var st = settings();
-            if (busy || !st.IsConfigured || st.UserName == "" || DateTime.UtcNow < nextCheck) return;
+            if (busy || !st.IsConfigured || st.UserName == "" || Steady.Now < nextCheck) return;
             if (LastFmPro.Needed && !fresh) return;   // this PC's count only changes when this PC scrobbles
             if (!(st.MilestonesEnabled && st.MilestoneEvery > 0) && !(st.ArtistMilestonesEnabled && st.ArtistMilestoneEvery > 0)) return;
-            nextCheck = DateTime.UtcNow.AddMinutes(3);
+            nextCheck = Steady.Now.AddMinutes(3);
             busy = true;
             fresh = false;
             ThreadPool.QueueUserWorkItem(_ =>
@@ -224,10 +315,19 @@ namespace ITunesScrobbler
 
         static string N(long n) { return n.ToString("N0", CultureInfo.InvariantCulture); }
 
+        // Switched on again, or another step chosen: count from now on instead of announcing what was passed meanwhile.
+        public static void StartOver(Settings st, bool total, bool artists)
+        {
+            if (total) st.LastMilestone = -1;
+            if (artists) st.LastArtistCheck = 0;
+            if ((total || artists) && LocalPlays.Loaded) st.LocalMilestoneAt = LocalPlays.All().Count;
+        }
+
         // Without Last.fm Pro: the same milestones, counted from the plays saved on this PC (and named as such).
         void CheckLocal(Settings st)
         {
             var plays = LocalPlays.All();
+            if (!LocalPlays.Loaded) return;   // the file can't be read right now
             if (st.LocalMilestoneAt < 0 || st.LocalMilestoneAt > plays.Count) { st.LocalMilestoneAt = plays.Count; st.Save(); return; }
             if (st.LocalMilestoneAt == plays.Count) return;
             var perArtist = new Dictionary<string, long>();
@@ -406,9 +506,9 @@ namespace ITunesScrobbler
                     }
                     if (pipe == null || !pipe.IsConnected || connectedId != id)
                     {
-                        if (DateTime.UtcNow < nextConnect) continue;
+                        if (Steady.Now < nextConnect) continue;
                         Disconnect();
-                        if (!Connect(id)) { nextConnect = DateTime.UtcNow.AddSeconds(20); continue; }
+                        if (!Connect(id)) { nextConnect = Steady.Now.AddSeconds(20); continue; }
                     }
 
                     string json;
@@ -423,7 +523,7 @@ namespace ITunesScrobbler
                 {
                     Diag.Once("discord:" + ex.GetType().Name, "Discord update failed: " + ex.Message);
                     Disconnect();
-                    nextConnect = DateTime.UtcNow.AddSeconds(20);
+                    nextConnect = Steady.Now.AddSeconds(20);
                 }
             }
         }

@@ -107,7 +107,7 @@ namespace ITunesScrobbler
         // returns the link, or null (then it's left alone for 10 minutes)
         public static string Send(byte[] jpg, string what)
         {
-            if (DateTime.UtcNow < nextTry) return null;
+            if (Steady.Now < nextTry) return null;
             try
             {
                 string b = "----vsscrobbler" + Guid.NewGuid().ToString("N");
@@ -128,7 +128,7 @@ namespace ITunesScrobbler
             }
             catch (Exception ex)
             {
-                nextTry = DateTime.UtcNow.AddMinutes(10);
+                nextTry = Steady.Now.AddMinutes(10);
                 Diag.Once("cover-upload:" + ex.Message, "Cover upload didn't work (will try again later): " + ex.Message);
                 return null;
             }

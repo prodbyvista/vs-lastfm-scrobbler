@@ -53,7 +53,15 @@ namespace ITunesScrobbler
         public virtual void TabShown() { }        // each time the tab is opened
         protected virtual void Wheel(int delta) { }
 
-        protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); Wheel(e.Delta); }
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            base.OnMouseWheel(e);
+            var win = !TopLevel && Parent != null ? Parent.FindForm() as AppWindow : null;
+            if (win == null || !win.ScrollPage(e.Delta)) Wheel(e.Delta);
+        }
+
+        // how tall a list can be when it wants 'full' and the rest of the page needs 'rest': less on small screens
+        protected static int Shrink(int full, int rest) { return Math.Max(150, Math.Min(full, AppWindow.PageRoom - rest)); }
 
         protected PageText Say(string text, int x, int y, int w, Color c, bool right = false)
         {
@@ -95,7 +103,11 @@ namespace ITunesScrobbler
         readonly Rectangle[] tabs = new Rectangle[Tabs.Length];
         const int SheetX = 13, SheetY = 62, Pad = 15, StatusH = 32;   // the sheet the tabs belong to, and the space inside it
         // how tall a page can be so the window still fits on the screen
-        public static int PageRoom { get { return Screen.PrimaryScreen.WorkingArea.Height - (SheetY + Pad * 2 + StatusH + 1); } }
+        const int Frame = SheetY + Pad * 2 + StatusH + 1;
+        public static int PageRoom { get { return Screen.PrimaryScreen.WorkingArea.Height - Frame; } }
+        // the page shows through this; on very small screens it scrolls
+        readonly Panel view = new Panel { BackColor = Theme.Bg };
+        readonly VScroll viewBar = new VScroll { Visible = false, Step = 20 };
         string current = "";
         int hotTab = -1;
         string song = "", note = "", user = "";
@@ -113,6 +125,9 @@ namespace ITunesScrobbler
                 tabs[i] = new Rectangle(x, SheetY - 24, w, 25);
                 x += w + 1;
             }
+            view.Location = new Point(SheetX + Pad, SheetY + Pad);
+            Controls.Add(view); Controls.Add(viewBar);
+            viewBar.Moved += () => { AppPage p; if (pages.TryGetValue(current, out p)) p.Top = -viewBar.Pos; };
             FormClosed += (s, e) => { foreach (var p in pages.Values) try { p.Close(); } catch { } Crt.Free(); };
         }
 
@@ -139,8 +154,8 @@ namespace ITunesScrobbler
                 page.TopLevel = false;
                 page.FormBorderStyle = FormBorderStyle.None;
                 page.ClientSize = size;
-                page.Location = new Point(SheetX + Pad, SheetY + Pad);
-                Controls.Add(page);
+                page.Location = Point.Empty;
+                view.Controls.Add(page);
                 pages[name] = page;
                 page.Show();
             }
@@ -149,13 +164,23 @@ namespace ITunesScrobbler
             page.BringToFront();
             current = name;
 
-            ClientSize = new Size(AppPage.Wd + (SheetX + Pad) * 2, SheetY + Pad * 2 + page.Height + StatusH + 1);
-            // a taller page mustn't push the window off the bottom of the screen
             var wa = Screen.FromControl(this).WorkingArea;
+            int h = Math.Min(page.Height, Math.Max(200, wa.Height - Frame));
+            bool scrolls = h < page.Height;
+            view.Size = new Size(AppPage.Wd, h);
+            viewBar.Bounds = new Rectangle(view.Right + 6, view.Top, viewBar.Width, h);
+            viewBar.Set(page.Height, h, scrolls ? -page.Top : 0);
+            viewBar.Visible = scrolls;
+            page.Top = -viewBar.Pos;
+            ClientSize = new Size(AppPage.Wd + (SheetX + Pad) * 2 + (scrolls ? 14 : 0), h + Frame);
+            // a taller page mustn't push the window off the bottom of the screen
             if (Bottom > wa.Bottom) Top = Math.Max(wa.Top, wa.Bottom - Height);
             Invalidate();
             page.TabShown();
         }
+
+        // the mouse wheel moves the page when it doesn't fit; false = it does
+        public bool ScrollPage(int delta) { if (!viewBar.Visible) return false; viewBar.Wheel(delta); return true; }
 
         int TabAt(Point p) { for (int i = 0; i < tabs.Length; i++) if (tabs[i].Contains(p)) return i; return -1; }
 
@@ -219,7 +244,7 @@ namespace ITunesScrobbler
     {
         readonly Settings st;
         readonly CrtBox account = new CrtBox();
-        readonly VButton accountBtn, applyBtn;
+        readonly VButton accountBtn, applyBtn, idBtn;
         readonly VCheck discordOn, uploadOn, msOn, artistMsOn, startup, updatesOn;
         readonly StepRow total, artist;
         string discordId;
@@ -242,21 +267,21 @@ namespace ITunesScrobbler
             accountBtn.Click += (s, e) => { using (var d = new AccountDialog(st, Icon)) d.ShowDialog(FindForm()); RefreshAccount(); };
 
             Group("Discord", null, 0, 146, col);
-            discordOn = Put(new VCheck("Show what I'm playing", st.DiscordEnabled, "Uses your own Discord app"), inn, 175);
-            var idBtn = Put(new VButton("Change app ID..."), inn + 25, 222);
+            discordOn = Put(new VCheck("Show what I'm playing", st.DiscordEnabled, " "), inn, 175);
+            idBtn = Put(new VButton(""), inn + 25, 222);
             idBtn.Click += (s, e) =>
             {
                 using (var d = new DiscordDialog(discordId, Icon))
-                    if (d.ShowDialog(FindForm()) == DialogResult.OK && d.Id != discordId) { discordId = d.Id; Changed(); }
+                    if (d.ShowDialog(FindForm()) == DialogResult.OK && d.Id != discordId) { discordId = d.Id; Changed(); DiscordHint(); }
             };
             uploadOn = Put(new VCheck("Upload covers Discord can't find", st.UploadCovers, "To catbox.moe, as a public link"), inn, 264);
 
             // ---- right: milestones, system
             Group("Milestones", null, rx, 0, col);
-            msOn = Put(new VCheck("Every so many scrobbles", st.MilestonesEnabled, " "), rx + inn, 29);
-            total = new StepRow(this, new long[] { 1000, 2500, 5000, 10000, 25000, 50000, 100000 }, st.MilestoneEvery, rx + inn + 25, 76, col - inn * 2 - 25);
-            artistMsOn = Put(new VCheck("Every so many plays of one artist", st.ArtistMilestonesEnabled, " "), rx + inn, 116);
-            artist = new StepRow(this, new long[] { 50, 100, 250, 500, 1000, 2500, 5000 }, st.ArtistMilestoneEvery, rx + inn + 25, 163, col - inn * 2 - 25);
+            msOn = Put(new VCheck("Notify me about scrobble milestones", st.MilestonesEnabled, " "), rx + inn, 29);
+            total = new StepRow(this, new long[] { 1000, 2500, 5000, 10000, 25000, 50000, 100000 }, st.MilestoneEvery, 100, rx + inn + 25, 76, col - inn * 2 - 25);
+            artistMsOn = Put(new VCheck("Notify me about artist milestones", st.ArtistMilestonesEnabled, " "), rx + inn, 116);
+            artist = new StepRow(this, new long[] { 50, 100, 250, 500, 1000, 2500, 5000 }, st.ArtistMilestoneEvery, 10, rx + inn + 25, 163, col - inn * 2 - 25);
 
             Group("System", null, rx, 212, col);
             startup = Put(new VCheck("Start with Windows", Startup.IsEnabled), rx + inn, 241);
@@ -285,8 +310,37 @@ namespace ITunesScrobbler
             foreach (var c in new[] { discordOn, uploadOn, msOn, artistMsOn, startup, updatesOn }) c.CheckedChanged += (s, e) => Changed();
             total.Changed += () => { Hints(); Changed(); };
             artist.Changed += () => { Hints(); Changed(); };
+            discordOn.CheckedChanged += (s, e) => DiscordHint();
             Hints();
             RefreshAccount();
+            DiscordHint();
+            // the login and Discord can change while this is open
+            live.Tick += (s, e) => { if (Visible) { if (shownProblem != Login.Problem) RefreshAccount(); DiscordHint(); } };
+            live.Start();
+            FormClosed += (s, e) => live.Dispose();
+        }
+
+        readonly System.Windows.Forms.Timer live = new System.Windows.Forms.Timer { Interval = 2000 };
+        string shownProblem = "", shownHint;
+
+        public override void TabShown() { RefreshAccount(); DiscordHint(); }
+
+        // what's going on with Discord, under its checkbox
+        void DiscordHint()
+        {
+            string s = DiscordPresence.StatusText;
+            bool warn = discordOn.Checked && discordId == "";
+            string hint = discordId == "" ? (warn ? "Needs an app ID first, nothing shows without it" : "Needs an app ID (free, see the readme)")
+                : !discordOn.Checked || !st.DiscordEnabled || discordId != st.DiscordClientId ? "Uses your own app ID"
+                : s.StartsWith("rejected") ? "Discord doesn't know this app ID, check it"
+                : s.StartsWith("error") ? "Discord refused the last update, see the log"
+                : s == "Discord app not found" ? "Discord isn't running on this PC"
+                : s.StartsWith("connected") || s.StartsWith("showing") ? "Connected to Discord" : "Uses your own app ID";
+            if (hint == shownHint) return;
+            shownHint = hint;
+            discordOn.SubColor = warn || s.StartsWith("rejected") && hint.StartsWith("Discord doesn't") ? Theme.Warn : Theme.Muted;
+            discordOn.Sub = hint;
+            idBtn.Caption(discordId == "" ? "Enter app ID..." : "Change app ID...");
         }
 
         void Changed() { applyBtn.Enabled = true; }
@@ -296,32 +350,55 @@ namespace ITunesScrobbler
         {
             readonly VSlider slider;
             readonly LcdInput box;
-            long value;
+            readonly long least;
+            const long Most = 1000000;
+            long value, settled;   // settled: before the typing started
             bool busy;
             public event Action Changed;
-            public long Value { get { return value; } }
+            public long Value { get { return Math.Max(least, value); } }
 
-            public StepRow(SettingsForm f, long[] steps, long start, int x, int y, int w)
+            public StepRow(SettingsForm f, long[] steps, long start, long min, int x, int y, int w)
             {
-                value = start;
+                value = settled = start; least = min;
                 slider = f.Put(new VSlider(steps, start), x, y, w - 88, 24);
                 box = f.Put(new LcdInput(start.ToString("N0", En)), x + w - 74, y - 3, 74, 23);   // room for 100,000
                 box.Box.TextAlign = HorizontalAlignment.Center;
-                slider.Moved += () => { value = slider.Value; busy = true; box.Box.Text = value.ToString("N0", En); busy = false; Raise(); };
+                box.Box.MaxLength = 9;
+                slider.Moved += () => { value = settled = slider.Value; Show(); Raise(); };
                 box.Box.TextChanged += (s, e) =>
                 {
                     long v;
-                    if (busy || !long.TryParse(new string(box.Box.Text.Where(char.IsDigit).ToArray()), out v) || v <= 0) return;
-                    value = v; slider.Value = v; Raise();
+                    if (busy || !Read(box.Box.Text, out v)) return;
+                    value = Math.Min(Most, v); slider.Value = Value; Raise();
                 };
-                box.Box.LostFocus += (s, e) => { busy = true; box.Box.Text = value.ToString("N0", En); busy = false; };
+                box.Box.LostFocus += (s, e) => Settle();
+            }
+
+            // 5000, 5,000, 5.000 and 5 000 are numbers; -5, 1.5 and 1e3 aren't
+            static bool Read(string s, out long v)
+            {
+                v = 0;
+                s = s.Trim();
+                return System.Text.RegularExpressions.Regex.IsMatch(s, @"^([0-9]+|[0-9]{1,3}([., '\u00A0\u202F][0-9]{3})+)$")
+                    && long.TryParse(new string(s.Where(c => c >= '0' && c <= '9').ToArray()), out v) && v > 0;
+            }
+
+            void Show() { busy = true; box.Box.Text = value.ToString("N0", En); busy = false; }
+
+            // Done typing: what the box shows is what counts. If that isn't a number, it's the one from before.
+            public void Settle()
+            {
+                long v, was = value;
+                value = Read(box.Box.Text, out v) ? Math.Max(least, Math.Min(Most, v)) : settled;
+                settled = value; slider.Value = value; Show();
+                if (value != was) Raise();
             }
             void Raise() { if (Changed != null) Changed(); }
         }
 
         void Hints()
         {
-            long every = Math.Max(100, total.Value), a = Math.Max(10, artist.Value);
+            long every = total.Value, a = artist.Value;
             if (LastFmPro.Needed)
             {
                 long n = LocalPlays.All().Count;
@@ -333,28 +410,31 @@ namespace ITunesScrobbler
 
         void DrawAccount(CrtG g)
         {
-            bool ok = st.SessionKey != "";
+            bool ok = st.SessionKey != "" && Login.Problem == "";
             g.Fill(new Rectangle(16, 20, 8, 8), ok ? Crt.Ph : Crt.Red);
-            if (!ok) { g.Text("not connected yet", 36, 13, Crt.Red); return; }
+            if (!ok) { g.Text(st.SessionKey == "" ? "not connected yet" : "last.fm rejected the " + (Login.Problem == "key" ? "api key" : "login"), 36, 13, Crt.Red); return; }
             g.Text("connected as", 36, 13, Crt.Ph);
             g.Text(Crt.Fit(st.UserName, account.Width - 160), 36 + Crt.Width("connected as "), 13, Crt.Hi);
         }
 
-        void RefreshAccount() { account.Redraw(); accountBtn.Caption(st.SessionKey != "" ? "Change account or key..." : "Connect to Last.fm..."); }
+        void RefreshAccount() { shownProblem = Login.Problem; account.Redraw(); accountBtn.Caption(st.SessionKey != "" && shownProblem == "" ? "Change account or key..." : "Connect to Last.fm..."); }
 
         void Save()
         {
+            total.Settle(); artist.Settle();
+            Milestones.StartOver(st, msOn.Checked && (!st.MilestonesEnabled || st.MilestoneEvery != total.Value), artistMsOn.Checked && !st.ArtistMilestonesEnabled);
             st.DiscordEnabled = discordOn.Checked;
             st.UploadCovers = uploadOn.Checked;
             st.DiscordClientId = discordId;
             st.MilestonesEnabled = msOn.Checked;
             st.ArtistMilestonesEnabled = artistMsOn.Checked;
-            st.MilestoneEvery = Math.Max(100, total.Value);
-            st.ArtistMilestoneEvery = Math.Max(10, artist.Value);
+            st.MilestoneEvery = total.Value;
+            st.ArtistMilestoneEvery = artist.Value;
             st.CheckUpdates = updatesOn.Checked;
             st.Save();
             if (Startup.IsEnabled != startup.Checked) Startup.Set(startup.Checked);
             applyBtn.Enabled = false;
+            Hints(); DiscordHint();
         }
 
         void ShowUpdateState(string message)
@@ -418,12 +498,12 @@ namespace ITunesScrobbler
             Say("Shared secret", 104, Theme.Text);
             secret = Put(new LcdInput(st.ApiSecret, true), X, 124, Wd - X * 2, 28);
             var get = Put(new VButton("Get an API key"), X, 164);
-            get.Click += (s, e) => SettingsForm.OpenUrl("https://www.last.fm/api/accounts");
+            get.Click += (s, e) => SettingsForm.OpenUrl("https://www.last.fm/api/account/create");
 
             screen.Content = g => { int y = 12; var glue = new List<string>(); var parts = Crt.Wrap(message, screen.Width - 32, 1, glue); for (int i = 0; i < parts.Count; i++) { g.Text(parts[i], 16, y, color, 1, Crt.LineH, glue[i]); y += Crt.LineH; } };
             Put(screen, X, 206, Wd - X * 2, 68);
-            bool ok = st.SessionKey != "";
-            Tell(ok ? "connected as " + st.UserName : "paste your key and secret, then press 1", ok ? Crt.Ph : Crt.Dim);
+            bool ok = st.SessionKey != "" && Login.Problem == "";
+            Tell(ok ? "connected as " + st.UserName : st.SessionKey != "" ? "last.fm rejected the " + (Login.Problem == "key" ? "api key" : "login") + ". press 1 to connect again" : "paste your key and secret, then press 1", ok ? Crt.Ph : st.SessionKey != "" ? Crt.Red : Crt.Dim);
 
             connect = Put(new VButton("1. Connect"), X, 290);
             finish = Put(new VButton("2. I've allowed access"), X + connect.Width + 8, 290);
@@ -437,35 +517,61 @@ namespace ITunesScrobbler
 
         void Tell(string text, Color c) { message = text; color = c; screen.Redraw(); }
 
+        // Asks Last.fm in the background; 'done' runs back in this window when it worked.
+        void Ask(bool canFinish, Action ask, Action done)
+        {
+            connect.Enabled = finish.Enabled = false;
+            Tell("asking last.fm...", Crt.Dim);
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                Exception error = null;
+                try { ask(); } catch (Exception ex) { error = ex; }
+                try
+                {
+                    BeginInvoke((Action)(() =>
+                    {
+                        connect.Enabled = true;
+                        finish.Enabled = canFinish;
+                        if (error == null) done(); else Tell(Texts.Why(error), Crt.Red);
+                    }));
+                }
+                catch { }   // closed meanwhile
+            });
+        }
+
+        // The key is only saved once Last.fm has accepted it (in Finish): until then the old login keeps working.
+        string newKey = "", newSecret = "";
+
         void Connect()
         {
             string k = key.Box.Text.Trim(), s = secret.Box.Text.Trim();
             if (k == "" || s == "") { Tell("enter your api key and shared secret first", Crt.Amber); return; }
-            if (k != st.ApiKey || s != st.ApiSecret) { LastFmPro.NewKey(); st.SessionKey = ""; st.UserName = ""; }   // new key -> new login
-            st.ApiKey = k; st.ApiSecret = s; st.Save();
-            try
+            var api = new LastFm(k, s);
+            string got = null;
+            Ask(false, () => got = api.GetToken(), () =>
             {
-                var api = new LastFm(k, s);
-                token = api.GetToken();
+                token = got; newKey = k; newSecret = s;
                 SettingsForm.OpenUrl(api.AuthUrl(token));
                 finish.Enabled = true;
                 Tell("click \"yes, allow access\" in your browser, then press 2", Crt.Amber);
-            }
-            catch (Exception ex) { Tell("couldn't reach last.fm: " + ex.Message.ToLowerInvariant(), Crt.Red); }
+            });
         }
 
         void Finish()
         {
-            try
+            string sk = null, user = null, k = newKey, s = newSecret, t = token;
+            Ask(true, () => new LastFm(k, s).GetSession(t, out sk, out user), () =>
             {
-                string sk, user;
-                new LastFm(st.ApiKey, st.ApiSecret).GetSession(token, out sk, out user);
-                st.SessionKey = sk; st.UserName = user; st.Save();
                 finish.Enabled = false;
+                if (k != st.ApiKey) LastFmPro.NewKey();
+                if (user != st.UserName) Milestones.StartOver(st, true, true);   // another account, another count
+                st.ApiKey = k; st.ApiSecret = s; st.SessionKey = sk; st.UserName = user;
+                bool saved = st.Save();
+                Login.Problem = "";
+                if (Login.Renewed != null) Login.Renewed();
                 Log.Write("Connected as " + user);
-                Tell("connected as " + user, Crt.Hi);
-            }
-            catch (Exception ex) { Tell("not allowed yet: " + ex.Message.ToLowerInvariant(), Crt.Red); }
+                Tell("connected as " + user + (saved ? "" : ", but it couldn't be saved"), saved ? Crt.Hi : Crt.Amber);
+            });
         }
     }
 

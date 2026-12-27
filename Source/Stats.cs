@@ -22,6 +22,7 @@ namespace ITunesScrobbler
         public DateTime FirstDay;
         public List<StatsEntry> Artists = new List<StatsEntry>(), Tracks = new List<StatsEntry>();
         public DateTime Fetched;
+        public string User = "";
         public bool Local;                 // counted from this PC's plays (no Last.fm Pro)
         public string MonthLabel = "this month", YearLabel = "this year";
     }
@@ -41,7 +42,8 @@ namespace ITunesScrobbler
         static readonly CultureInfo En = CultureInfo.InvariantCulture;
 
         // the chart: 30 columns of small blocks
-        const int BarX = 17, BarTop = 14, Rows = 27, Cell = 6;
+        const int BarX = 17, BarTop = 14, Cell = 6;
+        readonly int Rows = Math.Max(12, Math.Min(27, 27 - (596 - AppWindow.PageRoom + Cell - 1) / Cell));   // shorter on small screens
 
         public StatsForm(Settings settings, Icon icon)
         {
@@ -52,30 +54,31 @@ namespace ITunesScrobbler
             Put(numbers, 0, 22, Wd, 104);
             perDay = Group("Last 30 days", " ", 0, 138, Wd);
             chart.Content = DrawChart;
-            Put(chart, 0, 160, Wd, 214);
+            int up = (27 - Rows) * Cell;
+            Put(chart, 0, 160, Wd, 214 - up);
             chart.MouseMove += (s, e) => Hover(e.Y > 4 && e.X >= BarX && e.X < Wd - BarX ? Math.Min(29, (e.X - BarX) * 30 / (Wd - BarX * 2)) : -1);
             chart.MouseLeave += (s, e) => Hover(-1);
             // the tracks get more room: they show their artist in a column of its own
             const int left = 296, right = Wd - 14 - left;
-            Group("Top artists this week", null, 0, 386, left);
-            Group("Top tracks this week", null, left + 14, 386, right);
+            Group("Top artists this week", null, 0, 386 - up, left);
+            Group("Top tracks this week", null, left + 14, 386 - up, right);
             artists.Content = g => DrawTop(g, data == null ? null : data.Artists, left);
             tracks.Content = g => DrawTop(g, data == null ? null : data.Tracks, right);
-            Put(artists, 0, 408, left, 150);
-            Put(tracks, left + 14, 408, right, 150);
+            Put(artists, 0, 408 - up, left, 150);
+            Put(tracks, left + 14, 408 - up, right, 150);
 
-            refreshBtn = Put(new VButton("Refresh"), 0, 570);
-            var open = Put(new VButton("Open on Last.fm"), refreshBtn.Width + 8, 570);
-            statusText = Say("", open.Right + 14, 574, Wd - open.Right - 14, Theme.Muted);
+            refreshBtn = Put(new VButton("Refresh"), 0, 570 - up);
+            var open = Put(new VButton("Open on Last.fm"), refreshBtn.Width + 8, 570 - up);
+            statusText = Say("", open.Right + 14, 574 - up, Wd - open.Right - 14, Theme.Muted);
             refreshBtn.Click += (s, e) => Fetch(true);
             open.Click += (s, e) => SettingsForm.OpenUrl(ProfileUrl(st, "/library"));
-            ClientSize = new Size(Wd, 596);
+            ClientSize = new Size(Wd, 596 - up);
 
             FormClosed += (s, e) => closed = true;
-            if (last != null) Show(last);
+            if (last != null && last.User == st.UserName) Show(last);
         }
 
-        static string StatusOf(StatsData d) { return d.Local ? "All your scrobbles: needs Last.fm Pro" : "Updated " + d.Fetched.ToString("HH:mm"); }
+        static string StatusOf(StatsData d) { return d.Local ? "Only plays from this PC: the rest needs Last.fm Pro" : "Updated " + d.Fetched.ToString("HH:mm"); }
 
         void Show(StatsData d)
         {
@@ -99,9 +102,12 @@ namespace ITunesScrobbler
 
         static string N(long n) { return n.ToString("N0", En); }
 
+        string waiting = "counting your scrobbles...";   // on the big screen as long as there are no numbers
+        void Wait(string text) { waiting = text; if (data == null) numbers.Redraw(); }
+
         void DrawNumbers(CrtG g)
         {
-            if (data == null) { g.Text("counting your scrobbles...", 23, 45, Crt.Dim); return; }
+            if (data == null) { g.Text(waiting, 23, 45, Crt.Dim); return; }
             string[] labels = { "today", "this week", data.MonthLabel, data.YearLabel };
             long[] values = { data.Today, data.Week, data.Month, data.Year };
             const int w = (Wd - 34) / 4;
@@ -116,7 +122,8 @@ namespace ITunesScrobbler
 
         void DrawChart(CrtG g)
         {
-            const int span = Wd - BarX * 2 + 4, bottom = BarTop + Rows * Cell;
+            const int span = Wd - BarX * 2 + 4;
+            int bottom = BarTop + Rows * Cell;
             int max = data == null ? 1 : Math.Max(1, data.Days.Max());
             for (int i = 0; i < 30; i++)
             {
@@ -159,7 +166,14 @@ namespace ITunesScrobbler
         // opening the tab refreshes when the numbers are more than 5 minutes old
         public override void TabShown()
         {
-            if (last == null || DateTime.Now - last.Fetched > TimeSpan.FromMinutes(5)) Fetch(false);
+            if (data != null && data.User != st.UserName)
+            {
+                // another account: the old numbers aren't theirs
+                data = null; last = null; title.Text = "Your scrobbles"; streak.Text = perDay.Text = " "; hotDay = -1;
+                Invalidate();
+                foreach (var c in new[] { numbers, chart, artists, tracks }) c.Redraw();
+            }
+            if (last == null || last.User != st.UserName || DateTime.Now < last.Fetched || DateTime.Now - last.Fetched > TimeSpan.FromMinutes(5)) Fetch(false);
         }
 
         static long Unix(DateTime local) { return (long)(local.ToUniversalTime() - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds; }
@@ -167,10 +181,11 @@ namespace ITunesScrobbler
         void Fetch(bool user)
         {
             if (loading) return;
-            if (!st.IsConfigured || st.UserName == "") { statusText.Text = "Connect to Last.fm in the settings first"; statusText.Color = Theme.Warn; return; }
+            if (!st.IsConfigured || st.UserName == "") { statusText.Text = "Connect to Last.fm in the settings first"; statusText.Color = Theme.Warn; Wait("not connected to last.fm yet"); return; }
             loading = true;
             refreshBtn.Enabled = false;
             statusText.Text = "Counting..."; statusText.Color = Theme.Muted;
+            Wait("counting your scrobbles...");
             var api = new LastFm(st.ApiKey, st.ApiSecret);
             string me = st.UserName;
             ThreadPool.QueueUserWorkItem(_ =>
@@ -179,13 +194,14 @@ namespace ITunesScrobbler
                 try
                 {
                     var d = Build(api, me);
+                    d.User = me;
                     last = d;
-                    if (!closed) try { BeginInvoke((Action)(() => Show(d))); } catch { }
+                    if (!closed) try { BeginInvoke((Action)(() => { if (st.UserName == me) Show(d); })); } catch { }
                 }
-                catch (Exception ex) { error = "Couldn't reach Last.fm: " + ex.Message; }
+                catch (Exception ex) { error = Texts.Why(ex); error = char.ToUpperInvariant(error[0]) + error.Substring(1); }
                 loading = false;
                 if (closed) return;
-                try { BeginInvoke((Action)(() => { if (error != null) { statusText.Text = error; statusText.Color = Theme.Warn; } refreshBtn.Enabled = true; })); } catch { }
+                try { BeginInvoke((Action)(() => { if (error != null) { statusText.Text = error; statusText.Color = Theme.Warn; Wait("couldn't count your scrobbles"); } refreshBtn.Enabled = true; if (st.UserName != me) Fetch(false); })); } catch { }
             });
         }
 

@@ -40,58 +40,66 @@ namespace ITunesScrobbler
         static string FilePath { get { return Path.Combine(Settings.Dir, "history.txt"); } }
         static string Clean(string s) { return (s ?? "").Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' '); }
 
+        static bool loaded;   // false: the file can't be read right now, so it isn't written either
+
         static void Load()
         {
-            if (items != null) return;
+            if (loaded) return;
+            var added = items ?? new List<HistoryEntry>();
             items = new List<HistoryEntry>();
             try
             {
-                if (!File.Exists(FilePath)) return;
-                foreach (var line in File.ReadAllLines(FilePath, Encoding.UTF8))
+                foreach (var line in SafeFile.Read(FilePath) ?? new string[0])
                 {
                     var f = line.Split('\t');
                     if (f.Length < 7) continue;
                     long ts; int dur;
-                    if (!long.TryParse(f[0], out ts)) continue;
+                    if (!long.TryParse(f[0], out ts) || !SafeFile.GoodTime(ts)) continue;
                     int.TryParse(f[6], out dur);
                     items.Add(new HistoryEntry { Timestamp = ts, Status = f[1], Reason = f[2], Artist = f[3], Track = f[4], Album = f[5], Duration = dur });
                 }
             }
-            catch (Exception ex) { Log.Write("History load failed: " + ex.Message); }
+            catch (Exception ex) { Diag.Once("history-load", "History can't be read right now: " + ex.Message); items = added; return; }
+            items.RemoveAll(x => added.Any(a => a.Key == x.Key));
+            items.AddRange(added);
+            loaded = true;
         }
 
         static void Save()
         {
+            if (!loaded) return;
             try
             {
                 if (items.Count > Keep) items = items.OrderByDescending(e => e.Timestamp).Take(Keep).ToList();
-                File.WriteAllLines(FilePath, items.Select(e => e.Timestamp + "\t" + e.Status + "\t" + Clean(e.Reason) + "\t" + Clean(e.Artist) + "\t" +
-                    Clean(e.Track) + "\t" + Clean(e.Album) + "\t" + e.Duration).ToArray(), new UTF8Encoding(false));
+                SafeFile.Write(FilePath, items.Select(e => e.Timestamp + "\t" + e.Status + "\t" + Clean(e.Reason) + "\t" + Clean(e.Artist) + "\t" +
+                    Clean(e.Track) + "\t" + Clean(e.Album) + "\t" + e.Duration).ToArray());
             }
             catch (Exception ex) { Log.Write("History save failed: " + ex.Message); }
         }
 
-        static void Set(Pending p, string status, string reason)
+        static void Set(IEnumerable<Pending> songs, string status, string reason)
         {
-            var e = new HistoryEntry { Timestamp = p.Timestamp, Status = status, Reason = reason ?? "", Artist = p.Track.Artist, Track = p.Track.Name, Album = p.Track.Album, Duration = p.Track.Duration };
+            var added = songs.Select(p => new HistoryEntry { Timestamp = p.Timestamp, Status = status, Reason = reason ?? "", Artist = p.Track.Artist, Track = p.Track.Name, Album = p.Track.Album, Duration = p.Track.Duration }).ToList();
+            var keys = new HashSet<string>(added.Select(e => e.Key));
             lock (gate)
             {
                 Load();
-                items.RemoveAll(x => x.Key == e.Key);
-                items.Add(e);
+                items.RemoveAll(x => keys.Contains(x.Key));
+                items.AddRange(added);
                 Save();
             }
             var h = Changed; if (h != null) try { h(); } catch { }
-            if (status == "queued") Covers.Prefetch(e);
+            if (status == "queued") foreach (var e in added) Covers.Prefetch(e);
         }
 
-        public static void Queued(Pending p) { Set(p, "queued", ""); }
+        public static void Queued(Pending p) { Set(new[] { p }, "queued", ""); }
         public static void Sent(Pending p)
         {
-            Set(p, "sent", "");
+            Set(new[] { p }, "sent", "");
             LocalPlays.Add(new HistoryEntry { Timestamp = p.Timestamp, Status = "sent", Artist = p.Track.Artist, Track = p.Track.Name, Album = p.Track.Album, Duration = p.Track.Duration });
         }
-        public static void Refused(Pending p, string reason) { Set(p, "refused", reason); }
+        public static void Refused(Pending p, string reason) { Set(new[] { p }, "refused", reason); }
+        public static void Refused(List<Pending> songs, string reason) { Set(songs, "refused", reason); }
 
         public static List<HistoryEntry> Recent(int n)
         {
@@ -171,7 +179,11 @@ namespace ITunesScrobbler
             using (var ms = new MemoryStream(data))
             using (var src = new Bitmap(ms))
             using (var small = LocalArt.Square(src, ThumbPx))
-                small.Save(Path.Combine(Dir, FileFor(k)), ImageFormat.Png);
+            using (var done = new MemoryStream())
+            {
+                small.Save(done, ImageFormat.Png);
+                File.WriteAllBytes(Path.Combine(Dir, FileFor(k)), done.ToArray());
+            }
         }
 
         // the saved cover address for this album, wherever it came from; null if there's none
@@ -218,7 +230,7 @@ namespace ITunesScrobbler
             try
             {
                 if (urls.Count > 4000) urls = urls.Skip(urls.Count - 3000).ToDictionary(kv => kv.Key, kv => kv.Value);
-                File.WriteAllLines(MapPath, new[] { MapVersion }.Concat(urls.Select(kv => kv.Value + "\t" + kv.Key.Replace('\r', ' ').Replace('\n', ' '))).ToArray(), new UTF8Encoding(false));
+                SafeFile.Write(MapPath, new[] { MapVersion }.Concat(urls.Select(kv => kv.Value + "\t" + kv.Key.Replace('\r', ' ').Replace('\n', ' '))).ToArray());
             }
             catch (Exception ex) { Log.Write("Cover list save failed: " + ex.Message); }
         }
@@ -270,7 +282,13 @@ namespace ITunesScrobbler
                     {
                         using (var fs = File.OpenRead(file)) using (var tmp = Image.FromStream(fs)) img = new Bitmap(tmp);   // copy: don't keep the file locked
                     }
-                    catch { img = null; }
+                    catch
+                    {
+                        // empty or damaged: get it again
+                        try { File.Delete(file); } catch { }
+                        Enqueue(k, t);
+                        return null;
+                    }
                     if (thumbs.Count > 120) thumbs.Clear();   // they're on disk: no need to keep every cover ever shown in memory
                     thumbs[k] = img;
                     return img;
@@ -284,7 +302,7 @@ namespace ITunesScrobbler
         static void Enqueue(string k, Track t)
         {
             DateTime failed;
-            if (failedAt.TryGetValue(k, out failed) && DateTime.UtcNow - failed < TimeSpan.FromMinutes(10)) return;   // offline etc.: not every repaint
+            if (failedAt.TryGetValue(k, out failed) && Steady.Now - failed < TimeSpan.FromMinutes(10)) return;   // offline etc.: not every repaint
             if (!queued.Add(k)) return;
             todo.Enqueue(new KeyValuePair<string, Track>(k, t));
             if (worker == null)
@@ -308,7 +326,7 @@ namespace ITunesScrobbler
                     try { changed = Fetch(job.Key, job.Value); }
                     catch (Exception ex)
                     {
-                        lock (gate) failedAt[job.Key] = DateTime.UtcNow;
+                        lock (gate) failedAt[job.Key] = Steady.Now;
                         Log.Verbose("Cover for " + job.Value + " not fetched: " + ex.Message);
                     }
                     finally { lock (gate) queued.Remove(job.Key); }
@@ -381,29 +399,30 @@ namespace ITunesScrobbler
         {
             st = settings; Icon = icon;
             list = new HistoryList(this);
-            Put(list, 0, 25, Wd - 17, 510);
-            Put(bar, Wd - 17, 25, 17, 510);
+            int h = Shrink(510, 63), y = 25 + h;   // shorter on small screens
+            Put(list, 0, 25, Wd - 17, h);
+            Put(bar, Wd - 17, 25, 17, h);
             bar.Step = 30;
             list.Bar = bar;
             bar.Moved += () => list.Redraw();
 
             int x = Theme.Width("Show", Font) + 20;
-            Say("Show", 0, 552, x, Theme.Text);
+            Say("Show", 0, y + 17, x, Theme.Text);
             show = new VRadio[4];
             for (int i = 0; i < 4; i++)
             {
                 string name = Filters[i];
-                var r = show[i] = Put(new VRadio(Title(name) + " 000", i == 0), x, 552);
+                var r = show[i] = Put(new VRadio(Title(name) + " 000", i == 0), x, y + 17);
                 x += r.Width + 18;
                 r.CheckedChanged += (s, e) => { if (!r.Checked) return; filter = name; list.ForgetSeen(); bar.Set(0, 0, 0); list.Refill(); };
             }
             var open = new VButton("Open on Last.fm");
-            Put(open, Wd - open.Width, 547);
+            Put(open, Wd - open.Width, y + 12);
             open.Click += (s, e) => SettingsForm.OpenUrl(ProfileUrl(st, "/library"));
             resendBtn = new VButton("Resend refused") { Visible = false };
-            Put(resendBtn, open.Left - 8 - resendBtn.Width, 547);
-            resendBtn.Click += (s, e) => { foreach (var h in History.Recent(200).Where(x2 => x2.Status == "refused").ToList()) resend(h); list.Refill(); };
-            ClientSize = new Size(Wd, 573);
+            Put(resendBtn, open.Left - 8 - resendBtn.Width, y + 12);
+            resendBtn.Click += (s, e) => { foreach (var again in History.Recent(200).Where(x2 => x2.Status == "refused").ToList()) resend(again); list.Refill(); };
+            ClientSize = new Size(Wd, y + 38);
 
             Action changed = () => { try { BeginInvoke((Action)(() => list.Refill())); } catch { } };
             Action coverReady = () => { try { BeginInvoke((Action)(() => { if (Visible) list.Redraw(); })); } catch { } };
@@ -436,8 +455,6 @@ namespace ITunesScrobbler
         {
             readonly HistoryForm form;
             List<object> rows = new List<object>();   // string = day header, HistoryEntry = row
-            // songs from the same album back to back show the cover once: the rows after it get a thin line instead
-            HashSet<HistoryEntry> above = new HashSet<HistoryEntry>(), below = new HashSet<HistoryEntry>();
             const int RowH = 30, HeadH = 34, Gap = 5, Thumb = 24;
 
             // a new scrobble slides in at the top and glows for a moment. Runs ~1.7 s, only while this tab
@@ -492,17 +509,13 @@ namespace ITunesScrobbler
 
                 var shown = form.filter == "all" ? all : all.Where(e => e.Status == form.filter).ToList();
                 rows = new List<object>();
-                above = new HashSet<HistoryEntry>(); below = new HashSet<HistoryEntry>();
                 string lastDay = null;
-                HistoryEntry prev = null;
                 foreach (var e in shown)
                 {
                     var d = e.Local.Date;
                     string day = d == DateTime.Today ? "today" : d == DateTime.Today.AddDays(-1) ? "yesterday" : d.ToString("ddd d MMM", CultureInfo.InvariantCulture).ToLowerInvariant();
-                    if (day != lastDay) { rows.Add(day); lastDay = day; prev = null; }   // a new day shows the cover again
-                    if (prev != null && SameAlbum(prev, e)) { above.Add(e); below.Add(prev); }
+                    if (day != lastDay) { rows.Add(day); lastDay = day; }
                     rows.Add(e);
-                    prev = e;
                 }
                 if (rows.Count == 0) rows.Add("nothing here yet");
                 form.bar.Set(rows.Sum(r => HeightOf(r)) + Gap * 2, Height, form.bar.Pos);
@@ -579,18 +592,7 @@ namespace ITunesScrobbler
                 const int ty = 4;
                 g.Text(e.Local.ToString("HH:mm"), 11, y + ty, Crt.Dim);
                 var t = new Rectangle(Col[1] + 9, y + 3, Thumb, Thumb);
-                int cx = t.X + Thumb / 2;
-                if (above.Contains(e))
-                {
-                    // "same album as above": a line down from the cover, ending in a dot on the last song of the run
-                    g.Fill(new Rectangle(cx - 1, y, 2, below.Contains(e) ? RowH : RowH / 2), Crt.Line);
-                    g.Fill(new Rectangle(cx - 3, y + RowH / 2 - 3, 6, 6), Crt.Dim);
-                }
-                else
-                {
-                    g.Cover(cover ? Covers.Thumb(e) : null, e.Artist, t, 1);
-                    if (below.Contains(e)) g.Fill(new Rectangle(cx - 1, t.Bottom, 2, y + RowH - t.Bottom), Crt.Line);
-                }
+                g.Cover(cover ? Covers.Thumb(e) : null, e.Artist, t, 1);
                 int trackW = Col[3] - Col[2] - 14;
                 string track = Crt.Fit(e.Track, trackW);
                 g.Text(track, Col[2] + 11, y + ty, bad ? Crt.Red : Crt.Hi);
@@ -598,12 +600,6 @@ namespace ITunesScrobbler
                 if (bad && e.Reason != "" && trackW - used > 50) g.Text(Crt.Fit(e.Reason, trackW - used), Col[2] + 11 + used, y + ty, Crt.Dim);
                 g.Text(Crt.Fit(e.Artist, Col[4] - Col[3] - 14), Col[3] + 11, y + ty, bad ? Crt.Red : Crt.Ph);
                 g.Text(e.Status, Col[4] + 11, y + ty, bad ? Crt.Red : e.Status == "queued" ? Crt.Amber : Mix(Crt.Dim, Crt.Hi, glow));
-            }
-
-            static bool SameAlbum(HistoryEntry a, HistoryEntry b)
-            {
-                return a.Album != "" && string.Equals(a.Album, b.Album, StringComparison.OrdinalIgnoreCase)
-                    && string.Equals(a.Artist, b.Artist, StringComparison.OrdinalIgnoreCase);
             }
         }
     }
@@ -625,7 +621,8 @@ namespace ITunesScrobbler
         class Row { public string Time, Text, Glue; public Color C; public bool Day; }
         List<Row> rows = new List<Row>();
         string plain = "";                       // what "Copy" copies when nothing is selected
-        const int RowH = 24, TextX = 103, ScreenH = 492;
+        const int RowH = 24, TextX = 103;
+        readonly int ScreenH = Shrink(492, 68);   // shorter on small screens
 
         public LogForm(Settings settings, Icon icon)
         {
@@ -672,9 +669,9 @@ namespace ITunesScrobbler
         {
             string m = msg.ToLowerInvariant();
             if (msg.StartsWith("· ")) return 4;                                                         // verbose
+            if (m.StartsWith("milestone") || m.StartsWith("artist milestone")) return 3;
             if (m.Contains("failed") || m.Contains("error") || m.Contains("refused") || m.Contains("rejected") || m.StartsWith("dropped")) return 2;
             if (m.Contains("unreachable") || m.Contains("couldn't") || m.Contains("unavailable") || m.Contains("not found") || m.Contains("didn't")) return 1;
-            if (m.StartsWith("milestone") || m.StartsWith("artist milestone")) return 3;
             return 0;
         }
 

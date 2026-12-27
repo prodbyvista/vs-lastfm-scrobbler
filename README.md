@@ -4,22 +4,29 @@
 
 A small Windows tray app that scrobbles what you play in **Apple Music** (the Microsoft Store app) or **iTunes** to your [Last.fm](https://www.last.fm) profile. Made by Vista.
 
-- Scrobbles and "now playing", with an offline queue so nothing gets lost
+- Scrobbles and "now playing". When you're offline, scrobbles wait and are sent later
 - Discord Rich Presence ("Listening to Apple Music", with the cover)
 - Notifications for scrobble milestones
 - A stats tab: today, this week, this month, this year, your streak, this week's top artists and tracks
 - Looks like an old game menu with glowing green monitor screens, updates itself from this page
 
-Since December 2026 Last.fm answers lookups only when the owner of the API key has Last.fm Pro. Without it, scrobbling, now playing and Discord work as before, and stats and milestones count the plays from your PC.
+<p align="center"><img src="docs/stats.png" width="832" alt="The Stats tab"></p>
+<p align="center"><img src="docs/popup.png" alt="The popup when the mouse rests on the tray icon"></p>
+
+You don't need Last.fm Pro. Without it Last.fm doesn't let the app read your old scrobbles (new since December 2026), so stats and milestones start on the day you install it and only count what you play on your PC. Everything else works the same.
 
 ## Install
 
 1. Download the newest `VsLastfmScrobbler-x.y.zip` from **[Releases](https://github.com/prodbyvista/vs-lastfm-scrobbler/releases/latest)**.
 2. Unzip it somewhere you'll keep it, e.g. `C:\Last.fm Scrobbler` (not inside Program Files).
-3. Double-click **Install.bat**. The app is built on your PC with the C# compiler that comes with Windows, then it starts in the tray.
+3. Double-click **Install.bat**. The app is built on your PC with the C# compiler that comes with Windows, then it starts in the tray. If Windows warns you: it does that for every unsigned download. All the code is in `Source\`.
 4. Follow **README.txt** to get your free Last.fm API key and connect your account (about 5 minutes).
 
 Needs Windows 10 or 11 and a Last.fm account.
+
+## What gets sent where
+
+Last.fm gets the songs you play. Apple's search gets an artist, album or song name when a cover is missing. GitHub is asked for the newest version when the app starts (can be switched off). Discord and catbox.moe (cover upload) are off until you switch them on. Nothing goes to me, and there's no tracking.
 
 ## Updates
 
