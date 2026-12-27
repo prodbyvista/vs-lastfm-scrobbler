@@ -835,10 +835,8 @@ namespace ITunesScrobbler
     class TrayApp : ApplicationContext
     {
         readonly NotifyIcon tray = new NotifyIcon();
-        readonly ToolStripMenuItem statusItem = new ToolStripMenuItem("starting") { Enabled = false, Tag = "status" };
+        readonly SongItem songItem = new SongItem();
         readonly ToolStripMenuItem pauseItem = new ToolStripMenuItem();
-        readonly VMenuRenderer menuRenderer = new VMenuRenderer();
-        readonly System.Windows.Forms.Timer marquee = new System.Windows.Forms.Timer { Interval = 30 };
         ContextMenuStrip menu;
         readonly ToolStripMenuItem updateItem = new ToolStripMenuItem("Update") { Tag = "update", Visible = false };
         readonly System.Windows.Forms.Timer updateTimer = new System.Windows.Forms.Timer { Interval = 15 * 1000 };   // one look, shortly after start (network up)
@@ -871,15 +869,9 @@ namespace ITunesScrobbler
             engine = new Engine(() => st, SetStatus, Balloon, Notify);
             LocalArt.Arrived = t => engine.Discord.CoverReady(t);
 
-            menu = new ContextMenuStrip { Renderer = menuRenderer, ShowImageMargin = false, ShowCheckMargin = false, Font = Theme.Ui(), Padding = new Padding(1, 1, 1, 4) };
-            menuRenderer.Line1 = "starting";
-            // Windows sizes the menu from its items' texts. This one is never shown (the renderer draws the screen
-            // instead), it only makes the menu wide enough; the padding makes the item high enough.
-            string wide = "n";
-            while (Theme.Width(wide, menu.Font) < 190) wide += "n";
-            statusItem.Text = wide;
-            statusItem.Padding = new Padding(0, 23, 0, 22);
-            menu.Items.Add(statusItem);
+            menu = new TrayMenu { Renderer = new VMenuRenderer(), ShowImageMargin = false, ShowCheckMargin = false, Font = Theme.Ui() };
+            songItem.Say("starting", "", Crt.Ph);
+            menu.Items.Add(songItem);
             updateItem.Padding = pauseItem.Padding = new Padding(0, 4, 0, 4);
             updateItem.Click += (s, e) => InstallUpdate();
             menu.Items.Add(updateItem);   // only shows when a new version is out
@@ -894,11 +886,9 @@ namespace ITunesScrobbler
             menu.Items.Add(new ToolStripSeparator());
             Item(menu, "Exit", ExitThread);
 
-            // the lines at the top scroll while the menu is open (only if they're too long to fit)
             menu.Opening += (s, e) => hover.HideCard();
-            menu.Opened += (s, e) => { menuRenderer.StatusScroll = 0; marquee.Start(); };
-            menu.Closed += (s, e) => { marquee.Stop(); menuRenderer.Forget(); };
-            marquee.Tick += (s, e) => { if (menuRenderer.StatusOverflows) { menuRenderer.StatusScroll++; statusItem.Invalidate(); } };
+            menu.Opened += (s, e) => songItem.Opened();
+            menu.Closed += (s, e) => songItem.Closed();
 
             ToastSender.Init(icon);
             tray.Icon = icon;
@@ -1069,14 +1059,8 @@ namespace ITunesScrobbler
             statusLine = line; statusDot = dot;
             var np = engine != null ? engine.NowPlaying : null;
             bool playing = state == TrayState.Playing;
-            string l1 = playing ? np.Name : line, l2 = playing ? np.Artist : "";
-            if (l1 != menuRenderer.Line1 || l2 != menuRenderer.Line2)
-            {
-                menuRenderer.Line1 = l1; menuRenderer.Line2 = l2; menuRenderer.StatusScroll = 0;
-                menuRenderer.LineColor = state == TrayState.Offline ? Crt.Amber : state == TrayState.NotLoggedIn ? Crt.Red : state == TrayState.Paused ? Crt.Dim : Crt.Ph;
-                statusItem.AccessibleName = line;
-                statusItem.Invalidate();
-            }
+            songItem.Say(playing ? np.Name : line, playing ? np.Artist : "",
+                state == TrayState.Offline ? Crt.Amber : state == TrayState.NotLoggedIn ? Crt.Red : state == TrayState.Paused ? Crt.Dim : Crt.Ph);
             WindowStatus();
             if (hover != null) hover.SetStatus(line, dot, engine != null ? engine.NowPlaying : null, state == TrayState.Playing);
         }
@@ -1121,7 +1105,6 @@ namespace ITunesScrobbler
         {
             timer.Stop();
             noteTimer.Stop();
-            marquee.Stop();
             updateTimer.Stop();
             try { hover.Close(); } catch { }
             try { engine.Discord.Shutdown(); } catch { }

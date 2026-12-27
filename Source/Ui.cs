@@ -566,8 +566,88 @@ namespace ITunesScrobbler
     }
 
     // ================================================================ tray menu
-    // Runs only while the menu is open. The first item is a small screen with what's playing; lines that don't
-    // fit scroll (the tray app's timer moves StatusScroll).
+    // The menu itself. Windows makes it as wide as its longest text; MaxItemSize is where it asks for that width
+    // (for the menu and for each row), so this is the place to say how narrow it may get.
+    class TrayMenu : ContextMenuStrip
+    {
+        const int MinWidth = 236;
+        protected override Size MaxItemSize { get { var s = base.MaxItemSize; return new Size(Math.Max(MinWidth, s.Width), s.Height); } }
+    }
+
+    // The first row: a small screen with what's playing. Lines that don't fit scroll while the menu is open.
+    class SongItem : ToolStripMenuItem
+    {
+        const int RowH = 64;
+        readonly System.Windows.Forms.Timer scroll = new System.Windows.Forms.Timer { Interval = 30 };
+        string line1 = "", line2 = "";   // line2 = the artist, or empty
+        Color color = Crt.Ph;
+        int step;
+        bool overflows;                  // set while drawing
+        Bitmap screen;                   // kept until something on it changes
+        Crt.Backdrop back;
+        bool stale = true;
+
+        public SongItem()
+        {
+            Enabled = false;             // nothing to click
+            scroll.Tick += (s, e) => { if (overflows) { step++; Changed(); } };
+        }
+
+        public void Say(string first, string second, Color c)
+        {
+            if (first == line1 && second == line2 && c == color) return;
+            line1 = first; line2 = second; color = c; step = 0;
+            AccessibleName = second == "" ? first : second + " - " + first;
+            Changed();
+        }
+
+        void Changed() { stale = true; Invalidate(); }
+
+        public void Opened() { step = 0; Changed(); scroll.Start(); }
+        public void Closed() { scroll.Stop(); if (screen != null) { screen.Dispose(); screen = null; } }
+
+        public override Size GetPreferredSize(Size constrainingSize) { return new Size(base.GetPreferredSize(constrainingSize).Width, RowH); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var r = new Rectangle(5, 4, Width - 10, Height - 8);
+            if (r.Width < 30 || r.Height < 10) return;
+            if (screen == null || screen.Width != r.Width || screen.Height != r.Height)
+            {
+                if (screen != null) screen.Dispose();
+                screen = new Bitmap(r.Width, r.Height, PixelFormat.Format32bppRgb);
+                back = new Crt.Backdrop(r.Width, r.Height, false);
+                stale = true;
+            }
+            if (stale)
+            {
+                stale = false; overflows = false;
+                Crt.Render(screen, back, new Rectangle(0, 0, r.Width, r.Height), c =>
+                {
+                    c.G.SetClip(new Rectangle(6, 0, r.Width - 12, r.Height));
+                    int y = (r.Height - Crt.LineH * (line2 == "" ? 1 : 2)) / 2;
+                    Line(c, line1, y, r.Width, line2 == "" ? color : Crt.Hi);
+                    if (line2 != "") Line(c, line2, y + Crt.LineH, r.Width, Crt.Dim);
+                });
+            }
+            e.Graphics.DrawImage(screen, r, new Rectangle(0, 0, r.Width, r.Height), GraphicsUnit.Pixel);
+            Theme.Edge(e.Graphics, r, false);
+        }
+
+        // too long: stands still for a moment, runs through once, and starts again
+        void Line(CrtG c, string s, int y, int width, Color col)
+        {
+            int w = Crt.Width(s);
+            if (w <= width - 24) { c.Text(s, 12, y, col); return; }
+            overflows = true;
+            int cycle = w + 40, off = Math.Max(0, step % (cycle + 60) - 60);
+            c.Text(s, 12 - off, y, col);
+            c.Text(s, 12 - off + cycle, y, col);
+        }
+
+        protected override void Dispose(bool disposing) { if (disposing) { Closed(); scroll.Dispose(); } base.Dispose(disposing); }
+    }
+
     class VMenuColors : ProfessionalColorTable
     {
         public override Color ToolStripDropDownBackground { get { return Theme.Bg; } }
@@ -579,71 +659,20 @@ namespace ITunesScrobbler
 
     class VMenuRenderer : ToolStripProfessionalRenderer
     {
-        public string Line1 = "", Line2 = "";   // Line2 = the artist, or empty
-        public Color LineColor = Crt.Ph;
-        public int StatusScroll;
-        public bool StatusOverflows;            // set while painting
-        Bitmap screen;
-        Crt.Backdrop back;
-        string drawn;                           // what the bitmap shows
-
         public VMenuRenderer() : base(new VMenuColors()) { RoundedEdges = false; }
-
-        static string Kind(ToolStripItem item) { return item.Tag as string ?? ""; }
-
-        public void Forget() { if (screen != null) { screen.Dispose(); screen = null; drawn = null; } }
 
         protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e) { Theme.Edge(e.Graphics, new Rectangle(Point.Empty, e.ToolStrip.Size), true); }
 
         protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
         {
-            if (Kind(e.Item) == "status" || !e.Item.Selected || !e.Item.Enabled) return;
+            if (!e.Item.Selected || !e.Item.Enabled) return;
             using (var b = new SolidBrush(Theme.SelBg)) e.Graphics.FillRectangle(b, 0, 0, e.Item.Width, e.Item.Height);
         }
 
         protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
         {
-            string k = Kind(e.Item);
-            if (k == "status") { DrawStatus(e.Graphics, e.Item); return; }
             bool hot = e.Item.Selected && e.Item.Enabled;
-            Theme.Draw(e.Graphics, e.Item.Text, e.TextFont, new Rectangle(15, 0, e.Item.Width - 20, e.Item.Height), hot ? Theme.SelText : k == "update" ? Theme.Warn : Theme.Text);
-        }
-
-        void DrawStatus(Graphics g, ToolStripItem item)
-        {
-            int w = item.Owner != null ? Math.Min(item.Width, item.Owner.Width - item.Bounds.X - 1) : item.Width;   // never past the menu's edge
-            var r = new Rectangle(5, 4, w - 10, item.Height - 8);
-            string now = Line1 + "\n" + Line2 + "\n" + StatusScroll + LineColor;
-            if (screen == null || screen.Width != r.Width || screen.Height != r.Height)
-            {
-                Forget();
-                screen = new Bitmap(r.Width, r.Height, PixelFormat.Format32bppRgb);
-                back = new Crt.Backdrop(r.Width, r.Height, false);
-            }
-            if (now != drawn)
-            {
-                drawn = now; StatusOverflows = false;
-                Crt.Render(screen, back, new Rectangle(0, 0, r.Width, r.Height), c =>
-                {
-                    c.G.SetClip(new Rectangle(6, 0, r.Width - 12, r.Height));
-                    int y = Line2 == "" ? (r.Height - Crt.LineH) / 2 : (r.Height - Crt.LineH * 2) / 2;
-                    Marquee(c, Line1, y, r.Width, Line2 == "" ? LineColor : Crt.Hi);
-                    if (Line2 != "") Marquee(c, Line2, y + Crt.LineH, r.Width, Crt.Dim);
-                });
-            }
-            g.DrawImageUnscaled(screen, r.Location);
-            Theme.Edge(g, r, false);
-        }
-
-        // stands still for a moment, runs through once, and starts again
-        void Marquee(CrtG c, string s, int y, int width, Color col)
-        {
-            int w = Crt.Width(s), room = width - 24;
-            if (w <= room) { c.Text(s, 12, y, col); return; }
-            StatusOverflows = true;
-            int cycle = w + 40, t = StatusScroll % (cycle + 60), off = Math.Max(0, t - 60);
-            c.Text(s, 12 - off, y, col);
-            c.Text(s, 12 - off + cycle, y, col);
+            Theme.Draw(e.Graphics, e.Item.Text, e.TextFont, new Rectangle(15, 0, e.Item.Width - 20, e.Item.Height), hot ? Theme.SelText : (e.Item.Tag as string) == "update" ? Theme.Warn : Theme.Text);
         }
 
         protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e) { Theme.Groove(e.Graphics, 8, e.Item.Width - 9, e.Item.Height / 2 - 1); }
