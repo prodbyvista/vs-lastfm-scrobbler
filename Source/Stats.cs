@@ -113,11 +113,13 @@ namespace ITunesScrobbler
             // The first block starts at the left edge, the last one ends at the right edge (the same 17 pixels the other
             // boxes have), and the gaps between them are equal. Measured from what's lit, not from the letters' boxes.
             var texts = new string[4]; var scales = new int[4]; var wide = new int[4];
-            for (int i = 0; i < 4; i++)
+            for (int i = 0; i < 4; i++) { texts[i] = N(values[i]); scales[i] = 4; }
+            while (true)
             {
-                texts[i] = N(values[i]);
-                scales[i] = Crt.Width(texts[i], 4) <= 171 ? 4 : Crt.Width(texts[i], 3) <= 171 ? 3 : 2;
-                wide[i] = Math.Max(Crt.Lit(texts[i], scales[i]).Width, Crt.Lit(labels[i], 1).Width);
+                for (int i = 0; i < 4; i++) wide[i] = Math.Max(Crt.Lit(texts[i], scales[i]).Width, Crt.Lit(labels[i], 1).Width);
+                int widest = Array.IndexOf(wide, wide.Max());
+                if (wide.Sum() + 3 * 22 <= Wd - 17 * 2 || scales[widest] == 1) break;
+                scales[widest]--;   // only when it gets too tight: the longest number becomes smaller
             }
             double gap = (Wd - 17 * 2 - wide.Sum()) / 3.0, x = 17;
             for (int i = 0; i < 4; i++)
