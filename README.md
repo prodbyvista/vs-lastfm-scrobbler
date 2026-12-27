@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/sign.png" width="482" alt="The V's sign from the About tab, letters like blades made of keyboard symbols"></p>
+
 # V's Last.fm Scrobbler
 
 A small Windows tray app that scrobbles what you play in **Apple Music** (the Microsoft Store app) or **iTunes** to your [Last.fm](https://www.last.fm) profile. Made by Vista.

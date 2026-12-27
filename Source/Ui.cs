@@ -94,6 +94,8 @@ namespace ITunesScrobbler
         readonly Dictionary<string, AppPage> pages = new Dictionary<string, AppPage>();
         readonly Rectangle[] tabs = new Rectangle[Tabs.Length];
         const int SheetX = 13, SheetY = 62, Pad = 15, StatusH = 32;   // the sheet the tabs belong to, and the space inside it
+        // how tall a page can be so the window still fits on the screen
+        public static int PageRoom { get { return Screen.PrimaryScreen.WorkingArea.Height - (SheetY + Pad * 2 + StatusH + 1); } }
         string current = "";
         int hotTab = -1;
         string song = "", note = "", user = "";
@@ -493,14 +495,16 @@ namespace ITunesScrobbler
     class AboutForm : AppPage
     {
         readonly CrtBox head = new CrtBox();
+        readonly VScroll newsBar = new VScroll();
         readonly System.Windows.Forms.Timer beam = new System.Windows.Forms.Timer { Interval = 33 };
         DateTime beamStart;
         double light = -1;
         string plays = "...";
-        const int SignX = 14, SignY = 10, InfoX = SignX + Sign.Cols * PixelFont.W + 28;
+        const int SignX = 14, SignY = 10, InfoX = SignX + Sign.Cols * PixelFont.W + 26;
 
         // a beam of light runs across the sign, once each time the tab is opened
         public override void TabShown() { beamStart = DateTime.UtcNow; beam.Start(); }
+        protected override void Wheel(int delta) { newsBar.Wheel(delta); }
 
         void Beam()
         {
@@ -514,14 +518,14 @@ namespace ITunesScrobbler
         {
             for (int i = 0; i < Sign.Rows.Length; i++) g.Text(Sign.Rows[i], SignX, SignY + i * Sign.RowH, Crt.Hi, 1, Sign.RowH, null, true, Sign.Colors(i, light));
 
-            int right = head.Width - 20, y = SignY + 4 * Sign.RowH;
+            int right = head.Width - 20, y = SignY + 6 * Sign.RowH;
             g.Text("V's Last.fm Scrobbler", InfoX, y, Crt.Hi, 1, Sign.RowH);
             g.Text("apple music & itunes to last.fm", InfoX, y + 2 * Sign.RowH, Crt.Dim, 1, Sign.RowH);
             string[] k = { "version", "user", "plays", "made by" };
             string[] v = { Program.Version + (Updater.Available ? ", " + Updater.LatestVersion + " is out" : ""), st.UserName != "" ? st.UserName : "not connected", plays, "Vista, 2026" };
             for (int i = 0; i < 4; i++)
             {
-                y = SignY + (8 + i * 2) * Sign.RowH;   // on the rows of the sign, so copied text lines up too
+                y = SignY + (10 + i * 2) * Sign.RowH;   // on the rows of the sign, so copied text lines up too
                 string value = Crt.Fit(v[i], right - InfoX - 90);
                 int vx = right - Crt.Width(value);
                 g.Text(k[i], InfoX, y, Crt.Dim, 1, Sign.RowH);
@@ -534,10 +538,10 @@ namespace ITunesScrobbler
         {
             Icon = icon;
             head.Content = g => DrawHead(g, st);
-            const int headH = SignY * 2 + 18 * Sign.RowH + 2;
+            const int headH = SignY * 2 + 22 * Sign.RowH + 2;   // the sign has 22 rows
             Put(head, 0, 0, Wd, headH);
             beam.Tick += (s, e) => Beam();
-            FormClosed += (s, e) => beam.Dispose();
+            FormClosed += (s, e) => { beam.Dispose(); newsBar.Dispose(); };
 
             int y = headH + 12;
             Group("What's new in " + Program.Version, null, 0, y, Wd);
@@ -547,7 +551,7 @@ namespace ITunesScrobbler
             var news = new CrtBox();
             news.Content = g =>
             {
-                int ty = 12;
+                int ty = 12 - newsBar.Pos;
                 for (int i = 0; i < lines.Count; i++)
                 {
                     if (i > 0 && glue[i] == null) ty += 5;
@@ -557,8 +561,19 @@ namespace ITunesScrobbler
                 }
             };
             int h = 24 + lines.Count * Crt.LineH + (PatchNotes.Lines.Length - 1) * 5;
-            Put(news, 0, y, Wd, h);
-            y += h + 16;
+            // on a small screen the notes scroll, so the buttons below stay reachable
+            int shown = Math.Max(90, Math.Min(h, AppWindow.PageRoom - y - 16 - 26));
+            if (shown < h)
+            {
+                Put(news, 0, y, Wd - 17, shown);
+                Put(newsBar, Wd - 17, y, 17, shown);
+                newsBar.Step = 9;
+                newsBar.Set(h, shown, 0);
+                news.Bar = newsBar;
+                newsBar.Moved += () => news.Redraw();
+            }
+            else Put(news, 0, y, Wd, h);
+            y += shown + 16;
 
             int x2 = 0;
             foreach (var b in new[] { Tuple.Create("Last.fm profile", ProfileUrl(st, "")), Tuple.Create("App folder", Settings.AppDir), Tuple.Create("Readme", Path.Combine(Settings.AppDir, "README.txt")), Tuple.Create("Releases on GitHub", Updater.RepoUrl + "/releases") })
