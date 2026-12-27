@@ -101,7 +101,7 @@ namespace ITunesScrobbler
 
         void DrawNumbers(CrtG g)
         {
-            if (data == null) { g.Text("counting your scrobbles...", 23, 40, Crt.Dim); return; }
+            if (data == null) { g.Text("counting your scrobbles...", 23, 45, Crt.Dim); return; }
             string[] labels = { "today", "this week", data.MonthLabel, data.YearLabel };
             long[] values = { data.Today, data.Week, data.Month, data.Year };
             const int w = (Wd - 34) / 4;
@@ -109,8 +109,8 @@ namespace ITunesScrobbler
             {
                 string n = N(values[i]);
                 int scale = Crt.Width(n, 4) <= w - 14 ? 4 : Crt.Width(n, 3) <= w - 14 ? 3 : 2;
-                g.Text(n, 23 + i * w, 8, Crt.Hi, scale, 64);
-                g.Text(labels[i], 23 + i * w, 67, Crt.Dim);
+                g.Text(n, 23 + i * w, 10 + 12 * (4 - scale), Crt.Hi, scale, 16 * scale);   // smaller numbers stand on the same line
+                g.Text(labels[i], 23 + i * w, 69, Crt.Dim);
             }
         }
 
