@@ -1119,17 +1119,18 @@ namespace ITunesScrobbler
     // Update both with every release (lower case, like the rest of the app).
     static class PatchNotes
     {
-        public const string Summary = "A new look. Works without Last.fm Pro: stats and milestones count this PC's plays. Wraps and friends are gone; covers and the hover popup are fixed.";
+        public const string Summary = "New look, works without Last.fm Pro again, fixed covers. Wraps and friends are gone.";
         public static readonly string[] Lines =
         {
-            "a new look: old game menus, with everything glowing on small monitor screens",
-            "select any text on those screens and copy it: ctrl+c or right-click",
-            "works without last.fm pro, which lookups need now: stats count this pc's plays",
-            "covers come straight from apple music, so your own albums have one too",
-            "new in settings: upload covers discord can't find (off by default)",
-            "wraps and friends are gone, to focus on scrobbling",
-            "lighter: the player is read in the background, and there's less work while idle",
-            "fixed: wrong covers, and the hover popup opening away from the tray icon",
+            "new look, based on old game menus and green monitors",
+            "you can select and copy text now",
+            "works without last.fm pro again (stats only count plays from this pc)",
+            "covers come straight from apple music now",
+            "new setting that uploads missing covers for discord (off by default)",
+            "removed wraps and friends",
+            "runs lighter in the background",
+            "fixed wrong covers",
+            "fixed the popup showing up at random",
         };
     }
 
