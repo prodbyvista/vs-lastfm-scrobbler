@@ -122,14 +122,18 @@ namespace ITunesScrobbler
 
 #if SMTCART
         // the cover the player gives Windows for its media overlay. Built only if this compiles on the PC (see build.bat).
+        // Must run on a worker thread: Windows may need the UI thread's message loop to deliver the picture, so waiting
+        // for it there never ends.
         static void ReadCover(GlobalSystemMediaTransportControlsSessionMediaProperties props, Track track)
         {
+            string step = "open";
             try
             {
                 var pic = props.Thumbnail;
                 if (pic == null) return;
                 var stream = Wait(pic.OpenReadAsync());
                 ulong size = stream.Size;
+                step = "load " + size;
                 if (size > 0 && size < 20000000)
                 {
                     var reader = new Windows.Storage.Streams.DataReader(stream.GetInputStreamAt(0));
@@ -141,7 +145,7 @@ namespace ITunesScrobbler
                 }
                 Close(stream);
             }
-            catch (Exception ex) { Diag.Once("smtc-art:" + ex.GetType().Name, "Apple Music's cover couldn't be read: " + ex.GetType().Name + ": " + ex.Message); }
+            catch (Exception ex) { Diag.Once("smtc-art:" + ex.GetType().Name, "Apple Music's cover couldn't be read (" + step + "): " + ex.GetType().Name + ": " + ex.Message); }
         }
 
         static void Close(object o) { var d = o as IDisposable; if (d != null) try { d.Dispose(); } catch { } }

@@ -705,7 +705,7 @@ namespace ITunesScrobbler
             copy.Location = new Point(open.Left - 10 - copy.Width, y);
             diag.Location = new Point(copy.Left - 10 - diag.Width, y);
             counts.SetBounds(L, y + 6, diag.Left - L - 10, LineH(Font));
-            diag.Click += (s, e) => { Diag.WriteReport(); Reload(true); };
+            diag.Click += (s, e) => System.Threading.ThreadPool.QueueUserWorkItem(_ => { try { Diag.WriteReport(); BeginInvoke((Action)(() => Reload(true))); } catch { } });
             copy.Click += (s, e) => { try { if (box.TextLength > 0) Clipboard.SetText(box.Text); } catch { } };
             open.Click += (s, e) => { try { Process.Start("notepad.exe", "\"" + Settings.LogPath + "\""); } catch { } };
             Controls.Add(counts); Controls.Add(diag); Controls.Add(copy); Controls.Add(open);
