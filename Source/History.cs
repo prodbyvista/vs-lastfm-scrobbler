@@ -117,8 +117,9 @@ namespace ITunesScrobbler
         static string Dir { get { return Path.Combine(Path.Combine(Settings.Dir, "cache"), "covers"); } }
         static string MapPath { get { return Path.Combine(Settings.Dir, "covers.txt"); } }
 
-        // First line of covers.txt. Lists without it are from 4.2.1 and older, which looked covers up by song and so
-        // could save another release's cover: those are thrown away once and fetched again when needed.
+        // First line of covers.txt. In lists without it (4.2.1 and older) the covers from Apple's catalogue were simply
+        // the first search result, often a wrong one: those, and "none found" notes, are looked up again once.
+        // Covers from Last.fm are kept: without Last.fm Pro they can't be fetched again.
         const string MapVersion = "#v2";
 
         public static void Init(Func<Settings> s)
@@ -126,12 +127,28 @@ namespace ITunesScrobbler
             settings = s;
             try
             {
-                if (File.Exists(MapPath) && File.ReadLines(MapPath, Encoding.UTF8).FirstOrDefault() == MapVersion) return;
-                if (Directory.Exists(Dir))
-                    foreach (var f in Directory.GetFiles(Dir, "*.png")) try { File.Delete(f); } catch { }
-                File.WriteAllLines(MapPath, new[] { MapVersion }, new UTF8Encoding(false));
+                if (!File.Exists(MapPath) || File.ReadLines(MapPath, Encoding.UTF8).FirstOrDefault() == MapVersion) return;
+                lock (gate)
+                {
+                    LoadMap();
+                    foreach (var k in urls.Where(kv => !IsLastFm(kv.Value)).Select(kv => kv.Key).ToList())
+                    {
+                        urls.Remove(k);
+                        try { File.Delete(Path.Combine(Dir, FileFor(k))); } catch { }
+                    }
+                    SaveMap();
+                }
             }
-            catch (Exception ex) { Log.Write("Cover list reset failed: " + ex.Message); }
+            catch (Exception ex) { Log.Write("Cover list update failed: " + ex.Message); }
+        }
+
+        static bool IsLastFm(string url) { return url.IndexOf("lastfm", StringComparison.OrdinalIgnoreCase) >= 0; }
+
+        // the Last.fm cover saved for this album, or null
+        public static string SavedLastFm(Track t)
+        {
+            string url;
+            lock (gate) { LoadMap(); return urls.TryGetValue(Key(t), out url) && IsLastFm(url) ? url : null; }
         }
 
         // one cover per album (per song when there's no album); same cleanup as scrobbling uses

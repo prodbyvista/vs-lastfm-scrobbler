@@ -489,16 +489,17 @@ namespace ITunesScrobbler
             return sb.ToString();
         }
 
-        // ---- album art: Last.fm first (track, then album), Apple's catalogue only if Last.fm has none
+        // ---- album art: a Last.fm cover saved earlier, then Last.fm (album, then track), then Apple's catalogue.
+        // Since 1 Dec 2026 Last.fm answers lookups only when the API key's owner has Last.fm Pro (error 33).
         string ArtFor(Track t)
         {
             string key = (t.Artist + "|" + t.Album + "|" + t.Name).ToLowerInvariant();
             lock (artCache) { string cached; if (artCache.TryGetValue(key, out cached)) return cached; }
 
-            string url = null;
+            string url = Covers.SavedLastFm(t);
             string k, sec;
             lock (gate) { k = apiKey; sec = apiSecret; }
-            if (k != "")
+            if (url == null && k != "")
             {
                 string how = "";
                 try { url = new LastFm(k, sec).GetAlbumArt(t, out how); }
@@ -521,20 +522,71 @@ namespace ITunesScrobbler
         {
             try
             {
-                string term = t.Artist + " " + (t.Album != "" ? t.Album : t.Name);
-                string entity = t.Album != "" ? "album" : "song";
-                using (var wc = new WebClient())
-                {
-                    wc.Encoding = Encoding.UTF8;
-                    wc.Headers[HttpRequestHeader.UserAgent] = "VsLastfmScrobbler/2.0";
-                    string json = wc.DownloadString("https://itunes.apple.com/search?media=music&limit=1&entity=" + entity +
-                        "&country=" + RegionInfo.CurrentRegion.TwoLetterISORegionName.ToLowerInvariant() + "&term=" + Uri.EscapeDataString(term));
-                    var m = Regex.Match(json, "\"artworkUrl100\"\\s*:\\s*\"([^\"]+)\"");
-                    if (m.Success) return m.Groups[1].Value.Replace("\\/", "/").Replace("100x100bb", "512x512bb");
-                }
+                string url = null;
+                if (!string.IsNullOrEmpty(t.Album)) url = PickArt(AppleSearch("album", t.Artist + " " + t.Album), t);
+                if (url == null) url = PickArt(AppleSearch("song", t.Artist + " " + t.Name), t);
+                return url;
             }
             catch (Exception ex) { Diag.Once("art", "Apple album art lookup failed: " + ex.Message); }
             return null;
+        }
+
+        static string AppleSearch(string entity, string term)
+        {
+            using (var wc = new WebClient())
+            {
+                wc.Encoding = Encoding.UTF8;
+                wc.Headers[HttpRequestHeader.UserAgent] = "VsLastfmScrobbler/2.0";
+                return wc.DownloadString("https://itunes.apple.com/search?media=music&limit=25&entity=" + entity +
+                    "&country=" + RegionInfo.CurrentRegion.TwoLetterISORegionName.ToLowerInvariant() + "&term=" + Uri.EscapeDataString(term));
+            }
+        }
+
+        // The cover of the search result that really is this album; the first result often is another edition or
+        // something else entirely. Best: album name and artist match. Then: album name matches apart from
+        // "- Single" / "- EP". Last: the same song by the same artist on another release. Otherwise nothing.
+        internal static string PickArt(string json, Track t)
+        {
+            string best = null; int bestScore = 0;
+            foreach (Match m in Regex.Matches(json, "\\{(?:[^{}\"]|\"(?:\\\\.|[^\"\\\\])*\")*\\}"))
+            {
+                string r = m.Value, art = Field(r, "artworkUrl100");
+                if (art == "") continue;
+                string artist = Field(r, "artistName"), album = Field(r, "collectionName"), song = Field(r, "trackName");
+                bool byArtist = SameArtist(artist, t.Artist) || SameArtist(artist, t.AlbumArtist) || SameArtist(Field(r, "collectionArtistName"), t.AlbumArtist);
+                if (!byArtist) continue;
+                int score = 0;
+                if (!string.IsNullOrEmpty(t.Album) && Plain(album) == Plain(t.Album)) score = 3;
+                else if (!string.IsNullOrEmpty(t.Album) && Plain(NoSuffix(album)) == Plain(NoSuffix(t.Album))) score = 2;
+                else if (song != "" && Plain(song) == Plain(t.Name)) score = 1;
+                if (score > bestScore) { bestScore = score; best = art; }
+            }
+            return best == null ? null : best.Replace("100x100bb", "512x512bb");
+        }
+
+        static string Field(string obj, string name)
+        {
+            var m = Regex.Match(obj, "\"" + name + "\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"");
+            return m.Success ? Regex.Unescape(m.Groups[1].Value) : "";
+        }
+
+        static string NoSuffix(string s) { return Regex.Replace(s ?? "", "\\s+-\\s+(single|ep)\\s*$", "", RegexOptions.IgnoreCase); }
+
+        // letters and digits only, so punctuation and quote styles don't matter (names made of symbols stay as they are)
+        static string Plain(string s)
+        {
+            s = (s ?? "").Trim().ToLowerInvariant();
+            string p = string.Concat(s.Where(char.IsLetterOrDigit));
+            return p != "" ? p : s;
+        }
+
+        // "Artist" also matches "Artist & Someone" and "Someone, Artist", but not "Artistic"
+        static bool SameArtist(string a, string b)
+        {
+            if (string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b)) return false;
+            if (Plain(a) == Plain(b)) return true;
+            var split = new Regex("\\s*(?:,|&|\\+|\\bfeat\\.?|\\bfeaturing\\b|\\bwith\\b|\\bx\\b)\\s*", RegexOptions.IgnoreCase);
+            return split.Split(a).Any(x => Plain(x) != "" && Plain(x) == Plain(b)) || split.Split(b).Any(x => Plain(x) != "" && Plain(x) == Plain(a));
         }
     }
 }

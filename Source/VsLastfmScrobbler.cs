@@ -367,6 +367,7 @@ namespace ITunesScrobbler
                     catch (LastFmException ex)
                     {
                         if (ex.Transient) throw;
+                        if (ex.Code == 33) { how = "Last.fm wants Pro for lookups"; return null; }
                         how += "album \"" + artist + " - " + t.Album + "\" not found (" + ex.Message + "); ";
                     }
                 }
@@ -1167,7 +1168,7 @@ namespace ITunesScrobbler
         public const string Summary = "Fixes: covers now match the album you're playing, and the hover popup only opens over the tray icon.";
         public static readonly string[] Lines =
         {
-            "fix: covers (discord, hover popup, history) now show the album you're playing, like last.fm does, not another release with the same song",
+            "fix: covers (discord, hover popup, history) now show the album you're playing instead of a random search result",
             "fix: the hover popup sometimes appeared at the mouse cursor anywhere on screen; it now only opens over the tray icon",
         };
     }
