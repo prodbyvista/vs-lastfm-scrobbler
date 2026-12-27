@@ -22,7 +22,7 @@ using Microsoft.Win32;
 [assembly: System.Reflection.AssemblyDescription("Scrobbles Apple Music and iTunes to Last.fm")]
 [assembly: System.Reflection.AssemblyCompany("V")]
 [assembly: System.Reflection.AssemblyCopyright("V, 2026")]
-[assembly: System.Reflection.AssemblyVersion("4.2.1.0")]
+[assembly: System.Reflection.AssemblyVersion("4.2.2.0")]
 
 namespace ITunesScrobbler
 {
@@ -341,42 +341,46 @@ namespace ITunesScrobbler
             return ignored;
         }
 
-        // Album cover URL from Last.fm (track.getInfo, then album.getInfo); null if Last.fm has none.
+        // Album cover URL from Last.fm; null if Last.fm has none. The album that's playing comes first (the same cover
+        // last.fm and fmbot show). Asking by song is only the fallback: Last.fm ties each song to one album of its own
+        // choosing, often a single or a compilation with different art.
         // 'how' says where it came from, or why nothing was found (for the log).
         public string GetAlbumArt(Track t, out string how)
         {
             string url = null;
             how = "";
+            if (!string.IsNullOrEmpty(t.Album))
+            {
+                var artists = new List<string>();
+                if (!string.IsNullOrEmpty(t.AlbumArtist)) artists.Add(t.AlbumArtist);
+                if (!artists.Contains(t.Artist)) artists.Add(t.Artist);
+                foreach (var artist in artists)
+                {
+                    try
+                    {
+                        var d = Call("album.getInfo", new Dictionary<string, string> {
+                            { "artist", artist }, { "album", t.Album }, { "autocorrect", "1" } }, false);
+                        url = BestImage(d.SelectNodes("/lfm/album/image"));
+                        if (url != null) { how = "Last.fm album \"" + artist + " - " + t.Album + "\""; return url; }
+                        how += "album \"" + artist + " - " + t.Album + "\" has no cover; ";
+                    }
+                    catch (LastFmException ex)
+                    {
+                        if (ex.Transient) throw;
+                        how += "album \"" + artist + " - " + t.Album + "\" not found (" + ex.Message + "); ";
+                    }
+                }
+            }
+
             try
             {
                 var d = Call("track.getInfo", new Dictionary<string, string> {
                     { "artist", t.Artist }, { "track", t.Name }, { "autocorrect", "1" } }, false);
                 url = BestImage(d.SelectNodes("/lfm/track/album/image"));
-                if (url != null) { how = "Last.fm track"; return url; }
-                how = "track has no album on Last.fm";
+                if (url != null) { how += "Last.fm track"; return url; }
+                how += "track has no album on Last.fm";
             }
-            catch (LastFmException ex) { if (ex.Transient) throw; how = "track not on Last.fm (" + ex.Message + ")"; }
-
-            if (t.Album == "") return null;
-            var artists = new List<string>();
-            if (!string.IsNullOrEmpty(t.AlbumArtist)) artists.Add(t.AlbumArtist);
-            if (!artists.Contains(t.Artist)) artists.Add(t.Artist);
-            foreach (var artist in artists)
-            {
-                try
-                {
-                    var d = Call("album.getInfo", new Dictionary<string, string> {
-                        { "artist", artist }, { "album", t.Album }, { "autocorrect", "1" } }, false);
-                    url = BestImage(d.SelectNodes("/lfm/album/image"));
-                    if (url != null) { how = "Last.fm album \"" + artist + " - " + t.Album + "\""; return url; }
-                    how += "; album \"" + artist + " - " + t.Album + "\" has no cover";
-                }
-                catch (LastFmException ex)
-                {
-                    if (ex.Transient) throw;
-                    how += "; album \"" + artist + " - " + t.Album + "\" not found (" + ex.Message + ")";
-                }
-            }
+            catch (LastFmException ex) { if (ex.Transient) throw; how += "track not on Last.fm (" + ex.Message + ")"; }
             return null;
         }
 
@@ -1160,16 +1164,17 @@ namespace ITunesScrobbler
     // Update both with every release (lower case, like the rest of the app).
     static class PatchNotes
     {
-        public const string Summary = "Fix: the hover popup no longer pops up next to your cursor when you're nowhere near the tray icon.";
+        public const string Summary = "Fixes: covers now match the album you're playing, and the hover popup only opens over the tray icon.";
         public static readonly string[] Lines =
         {
+            "fix: covers (discord, hover popup, history) now show the album you're playing, like last.fm does, not another release with the same song",
             "fix: the hover popup sometimes appeared at the mouse cursor anywhere on screen; it now only opens over the tray icon",
         };
     }
 
     static class Program
     {
-        public const string Version = "4.2.1";
+        public const string Version = "4.2.2";
 
         [STAThread]
         static void Main()

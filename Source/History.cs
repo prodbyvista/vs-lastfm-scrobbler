@@ -117,7 +117,22 @@ namespace ITunesScrobbler
         static string Dir { get { return Path.Combine(Path.Combine(Settings.Dir, "cache"), "covers"); } }
         static string MapPath { get { return Path.Combine(Settings.Dir, "covers.txt"); } }
 
-        public static void Init(Func<Settings> s) { settings = s; }
+        // First line of covers.txt. Lists without it are from 4.2.1 and older, which looked covers up by song and so
+        // could save another release's cover: those are thrown away once and fetched again when needed.
+        const string MapVersion = "#v2";
+
+        public static void Init(Func<Settings> s)
+        {
+            settings = s;
+            try
+            {
+                if (File.Exists(MapPath) && File.ReadLines(MapPath, Encoding.UTF8).FirstOrDefault() == MapVersion) return;
+                if (Directory.Exists(Dir))
+                    foreach (var f in Directory.GetFiles(Dir, "*.png")) try { File.Delete(f); } catch { }
+                File.WriteAllLines(MapPath, new[] { MapVersion }, new UTF8Encoding(false));
+            }
+            catch (Exception ex) { Log.Write("Cover list reset failed: " + ex.Message); }
+        }
 
         // one cover per album (per song when there's no album); same cleanup as scrobbling uses
         static string Key(Track t)
@@ -156,7 +171,7 @@ namespace ITunesScrobbler
             try
             {
                 if (urls.Count > 4000) urls = urls.Skip(urls.Count - 3000).ToDictionary(kv => kv.Key, kv => kv.Value);
-                File.WriteAllLines(MapPath, urls.Select(kv => kv.Value + "\t" + kv.Key.Replace('\r', ' ').Replace('\n', ' ')).ToArray(), new UTF8Encoding(false));
+                File.WriteAllLines(MapPath, new[] { MapVersion }.Concat(urls.Select(kv => kv.Value + "\t" + kv.Key.Replace('\r', ' ').Replace('\n', ' '))).ToArray(), new UTF8Encoding(false));
             }
             catch (Exception ex) { Log.Write("Cover list save failed: " + ex.Message); }
         }
