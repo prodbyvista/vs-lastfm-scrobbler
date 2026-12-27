@@ -1,5 +1,5 @@
 // Stats tab: today / this week / this month / this year at a glance, the last 30 days as bars,
-// and this week's top artists and tracks. Green terminal look. C# 5 (built-in Windows compiler).
+// and this week's top artists and tracks. C# 5 (built-in Windows compiler).
 
 using System;
 using System.Collections.Generic;
@@ -26,54 +26,133 @@ namespace ITunesScrobbler
         public string MonthLabel = "this month", YearLabel = "this year";
     }
 
-    class StatsEntry { public string Name = "", Sub = ""; public int N; public Track Cover; }
+    class StatsEntry { public string Name = "", Sub = ""; public int N; }
 
-    class StatsForm : AsciiForm
+    class StatsForm : AppPage
     {
         static StatsData last;   // kept between openings
         readonly Settings st;
-        readonly StatsView view;
-        readonly Label statusLabel = new Label();
-        readonly AsciiButton refreshBtn;
+        readonly CrtBox numbers = new CrtBox(), chart = new CrtBox(), artists = new CrtBox(), tracks = new CrtBox();
+        readonly PageText title, streak, perDay, statusText;
+        readonly VButton refreshBtn;
+        StatsData data;
+        int hotDay = -1;
         volatile bool loading, closed;
+        static readonly CultureInfo En = CultureInfo.InvariantCulture;
+
+        // the chart: 30 columns of small blocks
+        const int BarX = 17, BarTop = 14, Rows = 27, Cell = 6;
 
         public StatsForm(Settings settings, Icon icon)
         {
-            st = settings;
-            Text = "V's Last.fm Scrobbler // stats";
-            Icon = icon;
+            st = settings; Icon = icon;
 
-            Text_("stats", Theme.Hi, Theme.Mono(13f, FontStyle.Bold));
-            Text_("~$ ./stats --now", Theme.Dim);
-            y += 4;
+            streak = Group("Your scrobbles", " ", 0, 0, Wd); title = LastTitle;
+            numbers.Content = DrawNumbers;
+            Put(numbers, 0, 22, Wd, 104);
+            perDay = Group("Last 30 days", " ", 0, 138, Wd);
+            chart.Content = DrawChart;
+            Put(chart, 0, 160, Wd, 214);
+            chart.MouseMove += (s, e) => Hover(e.Y > 4 && e.X >= BarX && e.X < Wd - BarX ? Math.Min(29, (e.X - BarX) * 30 / (Wd - BarX * 2)) : -1);
+            chart.MouseLeave += (s, e) => Hover(-1);
+            const int half = (Wd - 14) / 2;
+            Group("Top artists this week", null, 0, 386, half);
+            Group("Top tracks this week", null, half + 14, 386, half);
+            artists.Content = g => DrawTop(g, data == null ? null : data.Artists, half);
+            tracks.Content = g => DrawTop(g, data == null ? null : data.Tracks, half);
+            Put(artists, 0, 408, half, 150);
+            Put(tracks, half + 14, 408, half, 150);
 
-            view = new StatsView(Font) { Left = L, Top = y, Width = Wd };
-            Controls.Add(view);
-            y += view.Height + 12;
-
-            refreshBtn = new AsciiButton("refresh");
-            var openBtn = new AsciiButton("open on last.fm");
-            var closeBtn = new AsciiButton("close");
-            foreach (var b in new[] { refreshBtn, openBtn, closeBtn }) b.Fit(Font);
-            closeBtn.Location = new Point(L + Wd - closeBtn.Width, y);
-            openBtn.Location = new Point(closeBtn.Left - 10 - openBtn.Width, y);
-            refreshBtn.Location = new Point(openBtn.Left - 10 - refreshBtn.Width, y);
-            statusLabel.ForeColor = Theme.Dim; statusLabel.AutoSize = false; statusLabel.UseMnemonic = false;
-            statusLabel.SetBounds(L, y + 6, refreshBtn.Left - L - 10, LineH(Font));
+            refreshBtn = Put(new VButton("Refresh"), 0, 570);
+            var open = Put(new VButton("Open on Last.fm"), refreshBtn.Width + 8, 570);
+            statusText = Say("", open.Right + 14, 574, Wd - open.Right - 14, Theme.Muted);
             refreshBtn.Click += (s, e) => Fetch(true);
-            openBtn.Click += (s, e) => SettingsForm.OpenUrl(st.UserName != "" ? "https://www.last.fm/user/" + Uri.EscapeDataString(st.UserName) + "/library" : "https://www.last.fm");
-            closeBtn.Click += (s, e) => CloseWindow();
-            Controls.Add(statusLabel); Controls.Add(refreshBtn); Controls.Add(openBtn); Controls.Add(closeBtn);
-            y += closeBtn.Height + 16;
-            ClientSize = new Size(L * 2 + Wd, y);
+            open.Click += (s, e) => SettingsForm.OpenUrl(ProfileUrl(st, "/library"));
+            ClientSize = new Size(Wd, 596);
 
-            Action coverReady = () => { try { if (IsHandleCreated) BeginInvoke((Action)(() => view.Invalidate())); } catch { } };
-            Covers.Ready += coverReady;
-            FormClosed += (s, e) => { closed = true; Covers.Ready -= coverReady; };
-            if (last != null) { view.Data = last; statusLabel.Text = StatusOf(last); }
+            FormClosed += (s, e) => closed = true;
+            if (last != null) Show(last);
         }
 
-        static string StatusOf(StatsData d) { return d.Local ? "all scrobbles: needs last.fm pro" : "updated " + d.Fetched.ToString("HH:mm"); }
+        static string StatusOf(StatsData d) { return d.Local ? "All your scrobbles: needs Last.fm Pro" : "Updated " + d.Fetched.ToString("HH:mm"); }
+
+        void Show(StatsData d)
+        {
+            data = d;
+            title.Text = d.Local ? "Plays from this PC" : "Your scrobbles";
+            streak.Text = (d.AllTime > 0 ? "all-time " + N(d.AllTime) + ", " : "") + (d.Streak == 0 ? "no streak right now" : "streak " + (d.StreakCapped ? "30+" : d.Streak.ToString(En)) + (d.Streak == 1 ? " day" : " days"));
+            statusText.Text = StatusOf(d); statusText.Color = Theme.Muted;
+            PerDay();
+            Invalidate();
+            foreach (var c in new[] { numbers, chart, artists, tracks }) c.Redraw();
+        }
+
+        // hovering a day shows its number (nothing to click, so the cursor stays normal)
+        void Hover(int day) { if (day == hotDay || data == null) return; hotDay = day; PerDay(); Invalidate(new Rectangle(0, 138, Wd, 20)); chart.Redraw(); }
+
+        void PerDay()
+        {
+            perDay.Text = hotDay < 0 ? data.PerDay.ToString("0", En) + " a day"
+                : data.FirstDay.AddDays(hotDay).ToString("ddd d MMM", En).ToLowerInvariant() + ": " + N(data.Days[hotDay]) + (data.Days[hotDay] == 1 ? " play" : " plays");
+        }
+
+        static string N(long n) { return n.ToString("N0", En); }
+
+        void DrawNumbers(CrtG g)
+        {
+            if (data == null) { g.Text("counting your scrobbles...", 23, 40, Crt.Dim); return; }
+            string[] labels = { "today", "this week", data.MonthLabel, data.YearLabel };
+            long[] values = { data.Today, data.Week, data.Month, data.Year };
+            const int w = (Wd - 34) / 4;
+            for (int i = 0; i < 4; i++)
+            {
+                string n = N(values[i]);
+                int px = Crt.Width(n, 66) <= w - 14 ? 66 : 48;
+                g.Text(n, 23 + i * w, 16, Crt.Hi, px, 50);
+                g.Text(labels[i], 23 + i * w, 67, Crt.Dim);
+            }
+        }
+
+        void DrawChart(CrtG g)
+        {
+            const int span = Wd - BarX * 2 + 4, bottom = BarTop + Rows * Cell;
+            int max = data == null ? 1 : Math.Max(1, data.Days.Max());
+            for (int i = 0; i < 30; i++)
+            {
+                int x = BarX + span * i / 30, w = BarX + span * (i + 1) / 30 - 4 - x;
+                int n = data == null || data.Days[i] == 0 ? 0 : Math.Max(1, (int)Math.Round(Rows * data.Days[i] / (double)max));
+                var c = i == 29 || i == hotDay ? Crt.Hi : Crt.Ph;
+                for (int k = 0; k < Rows; k++) g.Fill(new Rectangle(x, bottom - (k + 1) * Cell + 2, w, Cell - 2), k < n ? c : i == hotDay ? Crt.Line : Crt.Unlit);
+            }
+            if (data == null) return;
+            // a date every week, counting back from today; each one stands under its day
+            for (int i = 1; i < 30; i += 7)
+            {
+                bool now = i == 29;
+                string s = now ? "today" : data.FirstDay.AddDays(i).ToString("d MMM", En).ToLowerInvariant();
+                int cx = BarX + span * i / 30 + span / 60 - 2;
+                float w = Crt.WidthF(s), x = Math.Max(BarX, Math.Min(Wd - BarX - w, cx - w / 2));
+                g.Text(s, x, bottom + 8, now ? Crt.Hi : Crt.Dim);
+            }
+        }
+
+        void DrawTop(CrtG g, List<StatsEntry> items, int width)
+        {
+            if (items == null) return;
+            if (items.Count == 0) { g.Text("nothing yet this week", 17, 13, Crt.Dim); return; }
+            for (int i = 0; i < items.Count; i++)
+            {
+                int y = 13 + i * 25, right = width - 17;
+                string n = N(items[i].N);
+                int nx = right - Crt.Width(n), room = nx - 17 - 24;
+                string name = Crt.Fit(items[i].Name, room);
+                int w = Crt.Width(name);
+                g.Text(name, 17, y, Crt.Ph);
+                if (items[i].Sub != "" && room - w - 8 > 60) { string sub = Crt.Fit(items[i].Sub, room - w - 8); g.Text(sub, 17 + w + 8, y, Crt.Dim); w += 8 + Crt.Width(sub); }
+                g.Dots(17 + w + 8, nx - 6, y + 14);
+                g.Text(n, nx, y, Crt.Hi);
+            }
+        }
 
         // opening the tab refreshes when the numbers are more than 5 minutes old
         public override void TabShown()
@@ -86,26 +165,25 @@ namespace ITunesScrobbler
         void Fetch(bool user)
         {
             if (loading) return;
-            if (!st.IsConfigured || st.UserName == "") { statusLabel.Text = "connect to last.fm in settings first"; statusLabel.ForeColor = Theme.Warn; return; }
+            if (!st.IsConfigured || st.UserName == "") { statusText.Text = "Connect to Last.fm in the settings first"; statusText.Color = Theme.Warn; return; }
             loading = true;
             refreshBtn.Enabled = false;
-            statusLabel.Text = "counting…"; statusLabel.ForeColor = Theme.Dim;
+            statusText.Text = "Counting..."; statusText.Color = Theme.Muted;
             var api = new LastFm(st.ApiKey, st.ApiSecret);
             string me = st.UserName;
             ThreadPool.QueueUserWorkItem(_ =>
             {
-                string msg; bool warn = false;
+                string error = null;
                 try
                 {
                     var d = Build(api, me);
                     last = d;
-                    msg = StatusOf(d);
-                    if (!closed) try { BeginInvoke((Action)(() => view.Data = d)); } catch { }
+                    if (!closed) try { BeginInvoke((Action)(() => Show(d))); } catch { }
                 }
-                catch (Exception ex) { msg = "couldn't reach last.fm: " + ex.Message.ToLowerInvariant(); warn = true; }
+                catch (Exception ex) { error = "Couldn't reach Last.fm: " + ex.Message; }
                 loading = false;
                 if (closed) return;
-                try { BeginInvoke((Action)(() => { statusLabel.Text = msg; statusLabel.ForeColor = warn ? Theme.Warn : Theme.Dim; refreshBtn.Enabled = true; })); } catch { }
+                try { BeginInvoke((Action)(() => { if (error != null) { statusText.Text = error; statusText.Color = Theme.Warn; } refreshBtn.Enabled = true; })); } catch { }
             });
         }
 
@@ -151,7 +229,7 @@ namespace ITunesScrobbler
             while (k >= 0 && d.Days[k] > 0) { d.Streak++; k--; }
             d.StreakCapped = k < 0;
 
-            // this week's tops, each with a cover from the scrobbles themselves
+            // this week's tops
             var week = all.Where(s => s.Local >= weekStart).ToList();
             d.Artists = week.GroupBy(s => s.Artist.ToLowerInvariant())
                 .Select(g => Entry(g, g.First().Artist, ""))
@@ -166,176 +244,6 @@ namespace ITunesScrobbler
             return d;
         }
 
-        static StatsEntry Entry(IEnumerable<Scrobble> g, string name, string sub)
-        {
-            var list = g.ToList();
-            var e = new StatsEntry { Name = name, Sub = sub, N = list.Count };
-            var withImg = list.Where(s => s.Image != null).GroupBy(s => s.Image).OrderByDescending(x => x.Count()).FirstOrDefault();
-            if (withImg != null)
-            {
-                var s0 = withImg.First();
-                e.Cover = new Track { Artist = s0.Artist, Name = s0.Track, Album = s0.Album };
-                Covers.Remember(e.Cover, s0.Image);
-            }
-            else if (list.Count > 0) e.Cover = new Track { Artist = list[0].Artist, Name = list[0].Track, Album = list[0].Album };
-            return e;
-        }
-    }
-
-    // ---- everything on the stats tab is painted here (one control)
-    class StatsView : Control
-    {
-        StatsData data;
-        readonly Font big, small, letter;
-        readonly int tileH, chartH, rowH, lineH;
-        int hotDay = -1;
-        static readonly CultureInfo En = CultureInfo.InvariantCulture;
-
-        public StatsView(Font f)
-        {
-            Font = f;
-            DoubleBuffered = true; BackColor = Theme.Bg; ForeColor = Theme.Text;
-            big = Theme.Mono(19f, FontStyle.Bold);
-            small = Theme.Mono(9f);
-            letter = Theme.Mono(10f, FontStyle.Bold);
-            lineH = Theme.Measure("Ag[", f).Height + 8;
-            tileH = Theme.Measure("0", big).Height + Theme.Measure("Ag", small).Height + 24;
-            chartH = 130;
-            rowH = Math.Max(32, Theme.Measure("Ag", f).Height + 14);
-            Height = tileH + 10 + lineH + 8 + lineH + chartH + 22 + 8 + lineH + lineH + rowH * 5 + 4;
-        }
-
-        public StatsData Data { set { data = value; Invalidate(); } }
-
-        static string N(long n) { return n.ToString("N0", En); }
-
-        // where the chart is (also used for hovering the bars)
-        Rectangle ChartRect { get { int top = tileH + 10 + lineH + 8 + lineH; return new Rectangle(0, top, Width, chartH); } }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            var g = e.Graphics;
-            g.Clear(Theme.Bg);
-            var one = TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis;
-            if (data == null)
-            {
-                TextRenderer.DrawText(g, "counting your scrobbles…", Font, new Point(0, 8), Theme.Dim, one);
-                return;
-            }
-
-            // ---- four tiles
-            string[] labels = { "today", "this week", data.MonthLabel, data.YearLabel };
-            long[] values = { data.Today, data.Week, data.Month, data.Year };
-            int gap = 10, tw = (Width - gap * 3) / 4;
-            for (int i = 0; i < 4; i++)
-            {
-                var r = new Rectangle(i * (tw + gap), 0, tw, tileH);
-                using (var b = new SolidBrush(Theme.Field)) g.FillRectangle(b, r);
-                using (var p = new Pen(Theme.Line)) g.DrawRectangle(p, r.X, r.Y, r.Width - 1, r.Height - 1);
-                TextRenderer.DrawText(g, N(values[i]), big, new Point(r.X + 12, r.Y + 9), Theme.Hi, one);
-                TextRenderer.DrawText(g, labels[i], small, new Point(r.X + 13, r.Bottom - 9 - Theme.Measure("Ag", small).Height), Theme.Dim, one);
-            }
-            int y = tileH + 10;
-
-            // ---- one line of extras
-            string streak = data.Streak == 0 ? "no streak right now" : "streak " + (data.StreakCapped ? "30+" : data.Streak.ToString(En)) + (data.Streak == 1 ? " day" : " days");
-            string extras = (data.Local ? "plays from this pc  ·  " : "") + (data.AllTime > 0 ? "all-time " + N(data.AllTime) + "  ·  " : "") + streak + "  ·  " + data.PerDay.ToString("0", En) + " a day (last 30 days)";
-            TextRenderer.DrawText(g, extras, Font, new Rectangle(0, y, Width, lineH), Theme.Text, one | TextFormatFlags.VerticalCenter);
-            y += lineH + 8;
-
-            // ---- last 30 days
-            TextRenderer.DrawText(g, Theme.Rule("last 30 days", Font, Width - 4), Font, new Rectangle(0, y, Width, lineH), Theme.Hi, one | TextFormatFlags.VerticalCenter);
-            var cr = ChartRect;
-            int max = Math.Max(1, data.Days.Max());
-            float bw = (float)cr.Width / 30;
-            for (int i = 0; i < 30; i++)
-            {
-                int h = data.Days[i] == 0 ? 0 : Math.Max(2, (int)Math.Round((cr.Height - 6) * data.Days[i] / (double)max));
-                var bar = new RectangleF(cr.X + i * bw + 2, cr.Bottom - h, bw - 4, h);
-                bool today = i == 29, hot = i == hotDay;
-                var c = hot || today ? Theme.Hi : Color.FromArgb(47, 191, 104);
-                if (h > 0) using (var b = new SolidBrush(c)) g.FillRectangle(b, bar);
-                else using (var p = new Pen(Theme.Line)) g.DrawLine(p, bar.X, cr.Bottom - 1, bar.Right, cr.Bottom - 1);
-                var day = data.FirstDay.AddDays(i);
-                if ((29 - i) % 5 == 0)   // a label every 5 days, counting back from today
-                {
-                    string lab = today ? "today" : day.Day.ToString(En);
-                    var lw = Theme.Measure(lab, small).Width;
-                    float lx = Math.Min(cr.Right - lw, Math.Max(0, cr.X + i * bw + bw / 2 - lw / 2f));
-                    TextRenderer.DrawText(g, lab, small, new Point((int)lx, cr.Bottom + 5), today ? Theme.Hi : Theme.Dim, one);
-                }
-            }
-            // the hovered day's number, top right of the chart
-            if (hotDay >= 0)
-            {
-                var day = data.FirstDay.AddDays(hotDay);
-                string tip = day.ToString("ddd d MMM", En).ToLowerInvariant() + " · " + N(data.Days[hotDay]) + " scrobbles";
-                int tipW = Theme.Measure(tip, small).Width;
-                TextRenderer.DrawText(g, tip, small, new Point(cr.Right - tipW, cr.Y), Theme.Hi, one);
-            }
-            y = cr.Bottom + 22 + 8;
-
-            // ---- this week: top artists | top tracks
-            TextRenderer.DrawText(g, Theme.Rule("this week", Font, Width - 4), Font, new Rectangle(0, y, Width, lineH), Theme.Hi, one | TextFormatFlags.VerticalCenter);
-            y += lineH;
-            int colW = (Width - 24) / 2;
-            DrawTop(g, "top artists", data.Artists, new Rectangle(0, y, colW, lineH + rowH * 5), false);
-            DrawTop(g, "top tracks", data.Tracks, new Rectangle(colW + 24, y, colW, lineH + rowH * 5), true);
-        }
-
-        void DrawTop(Graphics g, string title, List<StatsEntry> items, Rectangle r, bool withSub)
-        {
-            var one = TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis;
-            TextRenderer.DrawText(g, "$ " + title, small, new Point(r.X, r.Y + 4), Theme.Dim, one);
-            int y = r.Y + lineH - 4;
-            if (items.Count == 0) { TextRenderer.DrawText(g, "(nothing yet this week)", small, new Point(r.X, y + 6), Theme.Dim, one); return; }
-            int max = Math.Max(1, items[0].N);
-            int smallH = Theme.Measure("Ag", small).Height, textH = Theme.Measure("Ag", Font).Height;
-            for (int i = 0; i < items.Count; i++)
-            {
-                var it = items[i];
-                int rankW = Theme.Measure("00", small).Width + 8, cs = rowH - 8;
-                TextRenderer.DrawText(g, (i + 1).ToString("00"), small, new Point(r.X, y + (rowH - smallH) / 2), Theme.Dim, one);
-                var cover = new Rectangle(r.X + rankW, y + 4, cs, cs);
-                var img = it.Cover != null ? Covers.ThumbFor(it.Cover) : null;
-                if (img != null)
-                {
-                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                    g.DrawImage(img, cover);
-                    g.PixelOffsetMode = PixelOffsetMode.Default;
-                }
-                else
-                {
-                    using (var b = new SolidBrush(Theme.Field)) g.FillRectangle(b, cover);
-                    TextRenderer.DrawText(g, it.Name.Length > 0 ? it.Name.Substring(0, 1).ToUpperInvariant() : "?", letter, cover, Theme.Dim,
-                        TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
-                }
-                using (var p = new Pen(Theme.Line)) g.DrawRectangle(p, cover.X, cover.Y, cover.Width - 1, cover.Height - 1);
-
-                string count = N(it.N);
-                int countW = Theme.Measure(count, small).Width;
-                int tx = cover.Right + 10, textW = r.Right - tx - countW - 10;
-                string name = withSub && it.Sub != "" ? it.Name + " — " + it.Sub : it.Name;
-                TextRenderer.DrawText(g, name, Font, new Rectangle(tx, y + 5, Math.Max(10, textW), textH + 2), Color.FromArgb(220, 247, 228), one);
-                TextRenderer.DrawText(g, count, small, new Point(r.Right - countW, y + 6), Theme.Dim, one);
-                // a thin bar under the name: how it compares to #1
-                int barW = (int)Math.Round((r.Right - tx) * it.N / (double)max);
-                using (var b = new SolidBrush(i == 0 ? Theme.Hi : Color.FromArgb(47, 191, 104))) g.FillRectangle(b, tx, y + rowH - 9, Math.Max(2, barW), 2);
-                y += rowH;
-            }
-        }
-
-        // hovering a bar shows that day's number (nothing to click, so the cursor stays normal)
-        protected override void OnMouseMove(MouseEventArgs e)
-        {
-            base.OnMouseMove(e);
-            int i = -1;
-            var cr = ChartRect;
-            if (data != null && e.Y >= cr.Y && e.Y < cr.Bottom + 20 && e.X >= cr.X && e.X < cr.Right) i = Math.Min(29, (int)((e.X - cr.X) / ((float)cr.Width / 30)));
-            if (i != hotDay) { hotDay = i; Invalidate(); }
-        }
-
-        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); if (hotDay != -1) { hotDay = -1; Invalidate(); } }
+        static StatsEntry Entry(IEnumerable<Scrobble> g, string name, string sub) { return new StatsEntry { Name = name, Sub = sub, N = g.Count() }; }
     }
 }

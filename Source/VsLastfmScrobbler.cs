@@ -835,32 +835,25 @@ namespace ITunesScrobbler
     class TrayApp : ApplicationContext
     {
         readonly NotifyIcon tray = new NotifyIcon();
-        readonly ToolStripMenuItem statusItem = new ToolStripMenuItem("    starting\u2026") { Enabled = false };
+        readonly ToolStripMenuItem statusItem = new ToolStripMenuItem("starting") { Enabled = false, AutoSize = false, Tag = "status" };
         readonly ToolStripMenuItem pauseItem = new ToolStripMenuItem();
-        readonly DarkMenuRenderer menuRenderer = new DarkMenuRenderer();
+        readonly VMenuRenderer menuRenderer = new VMenuRenderer();
         readonly System.Windows.Forms.Timer marquee = new System.Windows.Forms.Timer { Interval = 30 };
-        int marqueeHold;                 // ticks to wait before (re)starting the scroll
         ContextMenuStrip menu;
-        readonly ToolStripMenuItem updateItem = new ToolStripMenuItem("  update") { Tag = "update", Visible = false };
+        readonly ToolStripMenuItem updateItem = new ToolStripMenuItem("Update") { Tag = "update", Visible = false };
         readonly System.Windows.Forms.Timer updateTimer = new System.Windows.Forms.Timer { Interval = 15 * 1000 };   // one look, shortly after start (network up)
         volatile bool updating;
         TrayHoverCard hover;
 
         static ToolStripMenuItem Item(ContextMenuStrip menu, string text, Action click)
         {
-            var it = new ToolStripMenuItem("  " + text);
+            var it = new ToolStripMenuItem(text) { Padding = new Padding(0, 4, 0, 4) };
             it.Click += (s, e) => click();
             menu.Items.Add(it);
             return it;
         }
 
-        // "──[ APP ]────": a section title inside the menu (not clickable)
-        static void Head(ContextMenuStrip menu, string title)
-        {
-            menu.Items.Add(new ToolStripMenuItem("\u2500\u2500[ " + title.ToUpperInvariant() + " ]" + new string('\u2500', Math.Max(4, 26 - title.Length))) { Enabled = false, Tag = "head" });
-        }
-
-        void UpdatePauseText() { pauseItem.Text = (st.Paused ? "  [x]" : "  [ ]") + " pause scrobbling"; }
+        void UpdatePauseText() { pauseItem.Text = st.Paused ? "Resume scrobbling" : "Pause scrobbling"; }
         readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
         readonly Engine engine;
         Settings st;
@@ -878,35 +871,34 @@ namespace ITunesScrobbler
             engine = new Engine(() => st, SetStatus, Balloon, Notify);
             LocalArt.Arrived = t => engine.Discord.CoverReady(t);
 
-            // dark, terminal-style menu (see DarkMenuRenderer); all labels start with two spaces for the hover ">"
-            menu = new ContextMenuStrip { Renderer = menuRenderer, ShowImageMargin = false, ShowCheckMargin = false, Font = Theme.Mono(9.75f), Padding = new Padding(0, 4, 0, 4) };
-            statusItem.Tag = "status";
-            menuRenderer.StatusLine = "starting…";
+            menu = new ContextMenuStrip { Renderer = menuRenderer, ShowImageMargin = false, ShowCheckMargin = false, Font = Theme.Ui(), Padding = new Padding(1, 1, 1, 4) };
+            menuRenderer.Line1 = "starting";
+            statusItem.Size = new Size(234, 64);
             menu.Items.Add(statusItem);
+            updateItem.Padding = pauseItem.Padding = new Padding(0, 4, 0, 4);
             updateItem.Click += (s, e) => InstallUpdate();
             menu.Items.Add(updateItem);   // only shows when a new version is out
+            foreach (var tab in AppWindow.Tabs) { string name = tab; Item(menu, char.ToUpperInvariant(name[0]) + name.Substring(1), () => ShowTab(name)); }
             menu.Items.Add(new ToolStripSeparator());
             UpdatePauseText();
             pauseItem.Click += (s, e) => { st.Paused = !st.Paused; UpdatePauseText(); st.Save(); };
             menu.Items.Add(pauseItem);
-            Item(menu, "open my last.fm profile", () =>
+            Item(menu, "Open Last.fm profile", () =>
                 SettingsForm.OpenUrl(st.UserName != "" ? "https://www.last.fm/user/" + Uri.EscapeDataString(st.UserName) : "https://www.last.fm"));
-            Head(menu, "app");
-            Item(menu, "open folder", () => { try { Process.Start("explorer.exe", "\"" + Settings.AppDir + "\""); } catch { } });
-            Item(menu, "stats\u2026", () => ShowTab("stats"));
-            Item(menu, "scrobble history\u2026", () => ShowTab("history"));
-            Item(menu, "log\u2026", () => ShowTab("log"));
-            Item(menu, "settings\u2026", () => ShowTab("settings"));
-            Item(menu, "about\u2026", () => ShowTab("about"));
+            Item(menu, "Open folder", () => { try { Process.Start("explorer.exe", "\"" + Settings.AppDir + "\""); } catch { } });
             menu.Items.Add(new ToolStripSeparator());
-            Item(menu, "exit", ExitThread).Tag = "danger";
+            Item(menu, "Exit", ExitThread);
 
-            // the status line scrolls while the menu is open (only if it's too long to fit)
-            menu.Opening += (s, e) => { hover.HideCard(); FitStatusWidth(); };
-            menu.Opened += (s, e) => { menuRenderer.StatusScroll = 0; marqueeHold = 45; marquee.Start(); };
-            menu.Closed += (s, e) => marquee.Stop();
-            marquee.Tick += (s, e) => ScrollStatus();
-            FitStatusWidth();
+            // the lines at the top scroll while the menu is open (only if they're too long to fit)
+            menu.Opening += (s, e) =>
+            {
+                hover.HideCard();
+                statusItem.Width = 234; menu.PerformLayout();   // the screen is as wide as the menu turns out to be
+                statusItem.Width = Math.Max(234, menu.DisplayRectangle.Width);
+            };
+            menu.Opened += (s, e) => { menuRenderer.StatusScroll = 0; marquee.Start(); };
+            menu.Closed += (s, e) => { marquee.Stop(); menuRenderer.Forget(); };
+            marquee.Tick += (s, e) => { if (menuRenderer.StatusOverflows) { menuRenderer.StatusScroll++; statusItem.Invalidate(); } };
 
             ToastSender.Init(icon);
             tray.Icon = icon;
@@ -925,7 +917,7 @@ namespace ITunesScrobbler
             Updater.InstallRequested = () => { try { invoker.BeginInvoke((Action)InstallUpdate); } catch { } };
 
             timer.Interval = 5000;
-            timer.Tick += (s, e) => engine.Tick(a => invoker.BeginInvoke(a));
+            timer.Tick += (s, e) => { engine.Tick(a => invoker.BeginInvoke(a)); WindowStatus(); };
             LastFmPro.CheckOnce(st);
             timer.Start();
 
@@ -957,7 +949,7 @@ namespace ITunesScrobbler
             ThreadPool.QueueUserWorkItem(_ =>
             {
                 try { Updater.Check(); }
-                catch (Exception ex) { Diag.Once("update-check:" + ex.Message, "Update check didn't work (will try again later): " + ex.Message); return; }
+                catch (Exception ex) { Diag.Once("update-check:" + ex.Message, "Update check didn't work (it's tried again at the next start): " + ex.Message); return; }
                 try { invoker.BeginInvoke((Action)UpdateFound); } catch { }
             });
         }
@@ -967,14 +959,14 @@ namespace ITunesScrobbler
             updateItem.Visible = Updater.Available;
             if (!Updater.Available) return;
             string v = Updater.LatestVersion;
-            updateItem.Text = "  update to v" + v + " \u2193";
+            updateItem.Text = "Update to version " + v;
             if (st.UpdateNotified == v) return;   // announce each version once
             st.UpdateNotified = v; st.Save();
             Log.Write("Update available: v" + v);
             Notify(new Toast
             {
                 Title = "V's Last.fm Scrobbler " + v + " is out",
-                Body = "Right-click the tray icon > \"update to v" + v + "\" to install it. It takes about a minute.",
+                Body = "Right-click the tray icon > \"Update to version " + v + "\" to install it. It takes about a minute.",
                 Url = Updater.LatestPage, Attribution = "Update"
             }.Button("What's new", Updater.LatestPage));
         }
@@ -1002,33 +994,6 @@ namespace ITunesScrobbler
             });
         }
 
-        // The menu sizes itself from the items' text. The status item gets the widest other item's text
-        // (never shown, the renderer draws the real status), so a long song title can't stretch the menu.
-        void FitStatusWidth()
-        {
-            string widest = ""; int widestW = 0;
-            foreach (ToolStripItem it in menu.Items)
-            {
-                if (it == statusItem || it is ToolStripSeparator) continue;
-                int w = TextRenderer.MeasureText(it.Text ?? "", menu.Font).Width;
-                if (w > widestW) { widestW = w; widest = it.Text; }
-            }
-            statusItem.Text = widest;
-        }
-
-        void ScrollStatus()
-        {
-            if (!menuRenderer.StatusOverflows || menuRenderer.StatusCycle <= 0)
-            {
-                if (menuRenderer.StatusScroll != 0) { menuRenderer.StatusScroll = 0; statusItem.Invalidate(); }
-                return;
-            }
-            if (marqueeHold > 0) { marqueeHold--; return; }
-            menuRenderer.StatusScroll++;
-            if (menuRenderer.StatusScroll >= menuRenderer.StatusCycle) { menuRenderer.StatusScroll = 0; marqueeHold = 60; }   // a pause at the start of each loop
-            statusItem.Invalidate();
-        }
-
         static Icon LoadIcon()
         {
             try { return Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application; }
@@ -1047,7 +1012,7 @@ namespace ITunesScrobbler
                 appWin.Activate();
                 return;
             }
-            var pages = new Dictionary<string, Func<AsciiForm>>
+            var pages = new Dictionary<string, Func<AppPage>>
             {
                 { "stats", () => new StatsForm(st, icon) },
                 { "history", () => new HistoryForm(st, icon, h => engine.Queue.Add(new Pending
@@ -1062,11 +1027,25 @@ namespace ITunesScrobbler
             appWin = new AppWindow(icon, pages);
             // settings may have changed (saved on the settings tab, or the log's verbose switch)
             appWin.FormClosed += (s, e) => { appWin = null; st = Settings.Load(); UpdatePauseText(); engine.SessionOk(); };
+            WindowStatus();
             appWin.ShowTab(name);
             appWin.Show();
         }
 
         TrayState shown = (TrayState)(-1);
+        string statusLine = "";
+        Color statusDot = Color.Empty;
+
+        // the bar at the bottom of the app window
+        void WindowStatus()
+        {
+            if (appWin == null || engine == null) return;
+            var t = engine.NowPlaying; var p = engine.Progress;
+            bool on = shown == TrayState.Playing && t != null;
+            string note = !on || p == null ? "" : p.Scrobbled ? "scrobbled" : p.ScrobbleAt >= 0 && p.ScrobbleAt <= p.Length ? "scrobbles at " + (int)p.ScrobbleAt / 60 + ":" + ((int)p.ScrobbleAt % 60).ToString("00") : p.Note;
+            string line = on ? t.ToString() : statusLine == "" ? "" : char.ToUpperInvariant(statusLine[0]) + statusLine.Substring(1);
+            appWin.SetStatus(line, note, on ? Color.FromArgb(92, 255, 157) : statusDot, st.UserName);
+        }
 
         void SetStatus(string text)
         {
@@ -1084,18 +1063,21 @@ namespace ITunesScrobbler
             if (state != shown)
             {
                 shown = state; tray.Icon = TrayIcons.For(state, icon);
-                menuRenderer.StatusDot = dot;
-                statusItem.Invalidate();
             }
             // full text: the menu scrolls it when it's too long, the hover card wraps it
             string line = text.ToLowerInvariant();
-            if (line != menuRenderer.StatusLine)
+            statusLine = line; statusDot = dot;
+            var np = engine != null ? engine.NowPlaying : null;
+            bool playing = state == TrayState.Playing;
+            string l1 = playing ? np.Name : line, l2 = playing ? np.Artist : "";
+            if (l1 != menuRenderer.Line1 || l2 != menuRenderer.Line2)
             {
-                menuRenderer.StatusLine = line;
-                menuRenderer.StatusScroll = 0; marqueeHold = 45;
+                menuRenderer.Line1 = l1; menuRenderer.Line2 = l2; menuRenderer.StatusScroll = 0;
+                menuRenderer.LineColor = state == TrayState.Offline ? Crt.Amber : state == TrayState.NotLoggedIn ? Crt.Red : state == TrayState.Paused ? Crt.Dim : Crt.Ph;
                 statusItem.AccessibleName = line;
                 statusItem.Invalidate();
             }
+            WindowStatus();
             if (hover != null) hover.SetStatus(line, dot, engine != null ? engine.NowPlaying : null, state == TrayState.Playing);
         }
 
@@ -1154,17 +1136,16 @@ namespace ITunesScrobbler
     // Update both with every release (lower case, like the rest of the app).
     static class PatchNotes
     {
-        public const string Summary = "Works without Last.fm Pro: stats and milestones count this PC's plays. Wraps and friends are gone; covers and the hover popup are fixed.";
+        public const string Summary = "A new look. Works without Last.fm Pro: stats and milestones count this PC's plays. Wraps and friends are gone; covers and the hover popup are fixed.";
         public static readonly string[] Lines =
         {
-            "last.fm now wants pro for lookups. without it, stats and milestones count the plays from this pc",
-            "wraps and the friends tab are gone, to focus on scrobbling. the wraps you made stay in the wraps folder",
-            "every play is now saved on this pc (data\\plays.txt)",
-            "lighter: last.fm pro is checked once per start, the player is read in the background, and less work while idle",
-            "the hover popup and history show the cover apple music shows, so your own albums have one too",
-            "new in settings: upload covers discord can't find (off by default, makes a public link on catbox.moe)",
-            "fix: covers (discord, hover popup, history) now show the album you're playing instead of a random search result",
-            "fix: the hover popup sometimes appeared at the mouse cursor anywhere on screen; it now only opens over the tray icon",
+            "a new look: old game menus, with everything glowing on small monitor screens",
+            "works without last.fm pro, which lookups need now: stats count this pc's plays",
+            "covers come straight from apple music, so your own albums have one too",
+            "new in settings: upload covers discord can't find (off by default)",
+            "wraps and friends are gone, to focus on scrobbling",
+            "lighter: the player is read in the background, and there's less work while idle",
+            "fixed: wrong covers, and the hover popup opening away from the tray icon",
         };
     }
 

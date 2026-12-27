@@ -60,19 +60,19 @@ It also shows:
            Callback URL ......... leave empty
            Homepage ............. leave empty
          and click Submit.
-      c. You now see an "API key" and a "Shared secret". Copy both into
-         the Settings window (api key / secret).
+      c. You now see an "API key" and a "Shared secret". In Settings,
+         click  "Connect to Last.fm..."  and paste both there.
       You can always find them again at  https://www.last.fm/api/accounts
 
  4. CONNECT
-      a. In Settings, click  [ 1. connect to last.fm ]
+      a. In that window, click  "1. Connect"
          Your browser opens. Click "Yes, allow access".
-      b. Back in Settings, click  [ 2. i've allowed access ]
+      b. Back in the app, click  "2. I've allowed access"
          It now says "connected as <your name>".
 
  5. FINISH
-    Tick "start with windows" if you want it to run all the time
-    (recommended), then click  [ save & close ].
+    Tick "Start with Windows" if you want it to run all the time
+    (recommended), then click  "OK".
 
   Done. Play a song in Apple Music: after half the song (or 4 minutes)
   it shows up on your Last.fm profile.
@@ -99,7 +99,7 @@ It also shows:
   when the internet is back (Last.fm accepts them up to 14 days late).
 
   Menu items:
-    app ................ opens the app window. It has a tab for each:
+    the first five open the app window, which has a tab for each:
         stats .......... today / week / month / year, the last 30 days,
                          this week's top artists and tracks
         history ........ your last 50 scrobbles and whether they arrived
@@ -117,11 +117,11 @@ It also shows:
        and click "New Application". Name it  Apple Music
        (that's the name Discord shows: "Listening to Apple Music").
     2. Copy its "Application ID".
-    3. Paste it into Settings > discord > app id, and tick
-       "show what i'm playing on discord".
+    3. Paste it into Settings > "Change app ID...", and tick
+       "Show what I'm playing".
 
   No cover on Discord for some albums (your own, for example)? Tick
-  "upload covers discord can't find". The app then uploads the cover
+  "Upload covers Discord can't find". The app then uploads the cover
   Apple Music shows, once per album, to catbox.moe. It's just the
   picture, but anyone who has the link can see it. Off by default.
   The Discord desktop app must be running, and in Discord:
@@ -140,14 +140,16 @@ It also shows:
   README.txt                  this file
   LICENSE.txt                 MIT license: free to use, change and share,
                               as long as the copyright notice stays
+                              (the pixel font VT323 has its own free
+                              license, see Source\VT323-LICENSE.txt)
 
 
 ---------------------------------------------------------------------
  UPDATING
 ---------------------------------------------------------------------
   The app checks for a new version each time it starts (Settings >
-  "check for updates" checks right away). When there is one, you
-  get a notification, and the tray menu shows "update to v..." at the
+  "Check now" checks right away). When there is one, you
+  get a notification, and the tray menu shows "Update to version ..." at the
   top. Click it: the app downloads the new version, closes, builds it
   and starts again (about a minute). Settings, saved scrobbles and
   plays stay. You can switch the check at startup off in Settings.
@@ -161,7 +163,7 @@ It also shows:
 ---------------------------------------------------------------------
  REMOVING IT
 ---------------------------------------------------------------------
-  1. Settings: untick "start with windows", save & close.
+  1. Settings: untick "Start with Windows", then OK.
   2. Right-click the tray icon > exit.
   3. Delete the folder.
 
@@ -185,7 +187,7 @@ It also shows:
      - Is the dot red? Open Settings and connect again (step 4).
      - Is it grey? Right-click > untick "pause scrobbling".
      - Songs shorter than 30 seconds are never scrobbled (Last.fm rule).
-     - Right-click > log... shows what's going on. "write diagnostics"
+     - Right-click > log... shows what's going on. "Write diagnostics"
        adds a full report you can send to Vista.
 
   "No tray icon"

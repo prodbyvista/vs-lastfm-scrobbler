@@ -1,5 +1,5 @@
-// Settings and About windows (black & green, ASCII style), tray icon states.
-// C# 5 (built-in Windows compiler).
+// The app window with its tabs, settings and about, the tray menu, the hover popup and the tray icon states.
+// How everything is drawn is in Look.cs. C# 5 (built-in Windows compiler).
 
 using System;
 using System.Collections.Generic;
@@ -10,437 +10,126 @@ using System.Drawing.Imaging;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Net;
 using System.Runtime.InteropServices;
-using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 
 namespace ITunesScrobbler
 {
-    // ================================================================ shared look
-    static class Theme
+    // a line of text painted on a page; changing it repaints just that line
+    class PageText
     {
-        public static readonly Color Bg = Color.FromArgb(5, 8, 6);
-        public static readonly Color Field = Color.FromArgb(11, 20, 14);
-        public static readonly Color Text = Color.FromArgb(143, 207, 156);
-        public static readonly Color Hi = Color.FromArgb(70, 255, 142);
-        public static readonly Color Dim = Color.FromArgb(59, 110, 74);
-        public static readonly Color Line = Color.FromArgb(27, 58, 40);
-        public static readonly Color Warn = Color.FromArgb(255, 176, 64);
-        public static readonly Color Bad = Color.FromArgb(255, 99, 84);
-
-        static string monoName;   // the first of these that's installed, looked up once
-
-        public static Font Mono(float size, FontStyle style = FontStyle.Regular)
-        {
-            if (monoName == null)
-            {
-                string found = FontFamily.GenericMonospace.Name;
-                foreach (var name in new[] { "Cascadia Mono", "Consolas", "Lucida Console" })
-                    using (var f = new Font(name, 10f)) if (f.Name == name) { found = name; break; }
-                monoName = found;
-            }
-            return new Font(monoName, size, style);
-        }
-
-        [DllImport("dwmapi.dll")]
-        static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
-
-        // dark title bar on Windows 10 (attribute 20 on 20H1+, 19 on older builds)
-        public static void DarkTitleBar(Form f)
-        {
-            try
-            {
-                int on = 1;
-                if (DwmSetWindowAttribute(f.Handle, 20, ref on, 4) != 0) DwmSetWindowAttribute(f.Handle, 19, ref on, 4);
-            }
-            catch { }
-        }
-
-        public static readonly Color Muted = Color.FromArgb(104, 158, 120);   // readable but clearly "not now" (disabled buttons)
-
-        // NoPrefix: an "&" is a real character here (e.g. "save & close"), not a shortcut marker
-        public static Size Measure(string text, Font font) { return TextRenderer.MeasureText(text, font, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix); }
-
-        // Exact width of one line of text. MeasureText adds a few px of "overhang" room (about 10 px for
-        // bold text), which made the hover card lopsided. That extra is the same for any text, so:
-        // width(text+text) - width(text) = the real width of text.
-        public static int TightWidth(string text, Font font)
-        {
-            if (string.IsNullOrEmpty(text)) return 0;
-            return Measure(text + text, font).Width - Measure(text, font).Width;
-        }
-
-        // height of text wrapped to a width
-        public static Size MeasureWrapped(string text, Font font, int width)
-        {
-            return TextRenderer.MeasureText(text, font, new Size(width, 0), TextFormatFlags.NoPadding | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
-        }
-
-        // "──[ TITLE ]──────" filled with dashes up to the given pixel width
-        public static string Rule(string title, Font font, int width)
-        {
-            string s = "──[ " + title.ToUpperInvariant() + " ]";
-            while (Measure(s + "─", font).Width <= width) s += "─";
-            return s;
-        }
+        readonly Control page;
+        public readonly Rectangle R;
+        public readonly TextFormatFlags Align;
+        string text; Color color;
+        public PageText(Control p, string t, Rectangle r, Color c, TextFormatFlags align) { page = p; text = t; R = align == TextFormatFlags.Right ? new Rectangle(r.X, r.Y, r.Width - 1, r.Height) : new Rectangle(r.X + 1, r.Y, r.Width - 1, r.Height); color = c; Align = align; }
+        public string Text { get { return text; } set { if (text == value) return; text = value; page.Invalidate(R); } }
+        public Color Color { get { return color; } set { if (color == value) return; color = value; page.Invalidate(R); } }
     }
 
-    // "[x] label" toggle: a clickable line of text instead of a Windows checkbox
-    class AsciiToggle : Label
+    // One tab's page. Everything is placed in pixels inside a fixed width.
+    class AppPage : Form
     {
-        bool on;
-        string caption;
-        public bool Checked { get { return on; } set { on = value; Redraw(); } }
-        public string Caption { get { return caption; } set { caption = value; Redraw(); } }
+        public const int Wd = 776;
+        readonly List<PageText> texts = new List<PageText>();
+        readonly List<Action<Graphics>> drawings = new List<Action<Graphics>>();
 
-        public AsciiToggle()
+        public AppPage()
         {
-            AutoSize = false; Cursor = Cursors.Hand; ForeColor = Theme.Text; UseMnemonic = false;
-            Click += (s, e) => Checked = !Checked;
-            MouseEnter += (s, e) => ForeColor = Theme.Hi;
-            MouseLeave += (s, e) => ForeColor = Theme.Text;
-        }
-
-        void Redraw() { Text = (on ? "[x] " : "[ ] ") + (caption ?? ""); }
-    }
-
-    class AsciiButton : Button
-    {
-        public AsciiButton(string text, Color accent)
-        {
-            Text = "[ " + text + " ]";
-            UseMnemonic = false;   // keeps the "&" visible
-            FlatStyle = FlatStyle.Flat;
-            FlatAppearance.BorderColor = ControlPaint.Dark(accent, 0.45f);
-            FlatAppearance.MouseOverBackColor = Color.FromArgb(40, accent);
-            FlatAppearance.MouseDownBackColor = Color.FromArgb(70, accent);
-            BackColor = Theme.Field; ForeColor = accent;
-            Cursor = Cursors.Hand; UseVisualStyleBackColor = false;
-        }
-        public AsciiButton(string text) : this(text, Theme.Hi) { }
-
-        // Width and height that fit the text in the window's font. The font is set here on purpose:
-        // a button only inherits the window's font once it's added to it, so measuring before that
-        // used the small default font and the text got cut off.
-        public void Fit(Font f)
-        {
-            Font = f;
-            var sz = Theme.Measure(Text, f);
-            Size = new Size(sz.Width + 34, sz.Height + 16);
-        }
-
-        protected override void OnEnabledChanged(EventArgs e)
-        {
-            base.OnEnabledChanged(e);
-            FlatAppearance.BorderColor = Enabled ? ControlPaint.Dark(ForeColor, 0.45f) : Theme.Line;
-            Cursor = Enabled ? Cursors.Hand : Cursors.Default;
-        }
-
-        // Windows draws disabled flat buttons with near-black text; draw them ourselves in a readable dim green
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            if (Enabled) { base.OnPaint(e); return; }
-            var r = ClientRectangle;
-            using (var b = new SolidBrush(Theme.Field)) e.Graphics.FillRectangle(b, r);
-            using (var p = new Pen(Theme.Line)) e.Graphics.DrawRectangle(p, 0, 0, r.Width - 1, r.Height - 1);
-            TextRenderer.DrawText(e.Graphics, Text, Font, r, Theme.Muted,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
-        }
-    }
-
-    // ================================================================ themed scrollbar
-    // A slim green scrollbar. The real Windows scrollbar still does the scrolling (mouse wheel, keys);
-    // it's just pushed outside the visible area (see AsciiForm.ScrollBox), and this one mirrors it.
-    class TermScrollBar : Control
-    {
-        public Func<int[]> Read;      // { content size, visible size, position }
-        public Action<int> Write;     // scroll to a position
-        int max, page, pos;
-        bool drag, hot;
-        int dragY, dragPos;
-
-        public TermScrollBar()
-        {
-            DoubleBuffered = true; BackColor = Theme.Bg; TabStop = false;
-            SetStyle(ControlStyles.Selectable, false);
-        }
-
-        public void Sync()
-        {
-            if (Read == null) return;
-            int[] r;
-            try { r = Read(); } catch { return; }
-            if (r[0] == max && r[1] == page && r[2] == pos) return;
-            max = r[0]; page = r[1]; pos = r[2];
-            Invalidate();
-        }
-
-        bool Scrollable { get { return page > 0 && max > page; } }
-
-        Rectangle Thumb()
-        {
-            if (!Scrollable) return Rectangle.Empty;
-            int track = Height - 4;
-            int th = Math.Max(Math.Min(28, track), (int)((long)track * page / max));
-            int range = max - page;
-            int ty = 2 + (int)((long)(track - th) * Math.Max(0, Math.Min(pos, range)) / Math.Max(1, range));
-            return new Rectangle(1, ty, Width - 2, th);
-        }
-
-        void SetPos(int v)
-        {
-            v = Math.Max(0, Math.Min(v, Math.Max(0, max - page)));
-            if (Write != null) try { Write(v); } catch { }
-            Sync();
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            var g = e.Graphics;
-            g.Clear(Theme.Bg);
-            using (var p = new Pen(Color.FromArgb(14, 30, 20))) g.DrawLine(p, Width / 2, 2, Width / 2, Height - 3);   // the rail
-            var t = Thumb();
-            if (t.IsEmpty) return;
-            var c = drag ? Color.FromArgb(46, 150, 88) : hot ? Theme.Dim : Color.FromArgb(36, 86, 58);
-            using (var b = new SolidBrush(c)) g.FillRectangle(b, t);
-        }
-
-        protected override void OnMouseDown(MouseEventArgs e)
-        {
-            base.OnMouseDown(e);
-            if (e.Button != MouseButtons.Left || !Scrollable) return;
-            var t = Thumb();
-            if (t.Contains(e.Location)) { drag = true; dragY = e.Y; dragPos = pos; Capture = true; Invalidate(); }
-            else SetPos(e.Y < t.Top ? pos - page * 9 / 10 : pos + page * 9 / 10);   // click on the rail = a page
-        }
-
-        protected override void OnMouseMove(MouseEventArgs e)
-        {
-            base.OnMouseMove(e);
-            bool over = Thumb().Contains(e.Location);
-            if (over != hot) { hot = over; Invalidate(); }
-            if (!drag) return;
-            var t = Thumb();
-            int free = Math.Max(1, Height - 4 - t.Height);
-            SetPos(dragPos + (int)((long)(e.Y - dragY) * (max - page) / free));
-        }
-
-        protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); if (drag) { drag = false; Capture = false; Invalidate(); } }
-        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); if (hot) { hot = false; Invalidate(); } }
-        protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); if (Scrollable) SetPos(pos - Math.Sign(e.Delta) * Math.Max(1, page / 8)); }
-    }
-
-    // a scrolling panel that says when it scrolled or its content changed size
-    class ScrollInner : Panel
-    {
-        public event Action Scrolled;
-        void Raise() { var h = Scrolled; if (h != null) h(); }
-        protected override void WndProc(ref Message m)
-        {
-            base.WndProc(ref m);
-            if (m.Msg == 0x115 || m.Msg == 0x20A) Raise();   // WM_VSCROLL, WM_MOUSEWHEEL
-        }
-        protected override void OnLayout(LayoutEventArgs e) { base.OnLayout(e); Raise(); }
-        protected override void OnScroll(ScrollEventArgs se) { base.OnScroll(se); Raise(); }
-    }
-
-    // a rich text box that says when it scrolled (any way: wheel, keys, new text)
-    class SyncRichTextBox : RichTextBox
-    {
-        public event Action Scrolled;
-        void Raise() { var h = Scrolled; if (h != null) h(); }
-        protected override void WndProc(ref Message m)
-        {
-            base.WndProc(ref m);
-            if (m.Msg == 0x115 || m.Msg == 0x20A || m.Msg == 0x100 || m.Msg == 0x05) Raise();   // WM_VSCROLL, WM_MOUSEWHEEL, WM_KEYDOWN, WM_SIZE
-        }
-        protected override void OnVScroll(EventArgs e) { base.OnVScroll(e); Raise(); }
-        protected override void OnTextChanged(EventArgs e) { base.OnTextChanged(e); Raise(); }
-
-        [DllImport("user32.dll")]
-        static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
-        const int EM_GETFIRSTVISIBLELINE = 0xCE, EM_GETLINECOUNT = 0xBA, EM_LINESCROLL = 0xB6;
-
-        // measured in lines: exact, whatever unit Windows uses for this control's scrollbar
-        public int LineCount { get { return IsHandleCreated ? (int)SendMessage(Handle, EM_GETLINECOUNT, IntPtr.Zero, IntPtr.Zero) : 0; } }
-        public int FirstVisibleLine { get { return IsHandleCreated ? (int)SendMessage(Handle, EM_GETFIRSTVISIBLELINE, IntPtr.Zero, IntPtr.Zero) : 0; } }
-        public int VisibleLines { get { return Math.Max(1, ClientSize.Height / Math.Max(1, TextRenderer.MeasureText("Ag", Font).Height)); } }
-        public void ScrollLines(int delta) { if (IsHandleCreated && delta != 0) SendMessage(Handle, EM_LINESCROLL, IntPtr.Zero, (IntPtr)delta); }
-    }
-
-    // A window in the app's terminal look, with helpers that size everything from the real font metrics
-    // (so nothing is cut off at 125% / 150% display scaling).
-    class AsciiForm : Form
-    {
-        protected const int L = 18;
-        protected int Wd = 720, y = 14;   // every page of the app window has the same width
-
-        public AsciiForm()
-        {
-            FormBorderStyle = FormBorderStyle.FixedSingle;
-            MaximizeBox = false; MinimizeBox = false;
-            StartPosition = FormStartPosition.CenterScreen;
-            BackColor = Theme.Bg; ForeColor = Theme.Text;
-            Font = Theme.Mono(10f);
+            FormBorderStyle = FormBorderStyle.None;
+            BackColor = Theme.Bg; ForeColor = Theme.Text; Font = Theme.Ui();
             AutoScaleMode = AutoScaleMode.None;
-            HandleCreated += (s, e) => Theme.DarkTitleBar(this);
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
         }
 
-        protected int LineH(Font f) { return Theme.Measure("Ag[", f).Height + 8; }
-
-        // The pages live as tabs inside the app window: their close buttons close that window.
+        // the pages live inside the app window: closing means closing that
         protected void CloseWindow()
         {
             var host = !TopLevel && Parent != null ? Parent.FindForm() : null;
             if (host != null) host.Close(); else Close();
         }
 
-        // called each time the page's tab is opened
-        public virtual void TabShown() { }
+        public virtual void TabShown() { }        // each time the tab is opened
+        protected virtual void Wheel(int delta) { }
 
-        protected Label Text_(string text, Color color, Font font = null)
+        protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); Wheel(e.Delta); }
+
+        protected PageText Say(string text, int x, int y, int w, Color c, bool right = false)
         {
-            var f = font ?? Font;
-            var l = new Label { Text = text, ForeColor = color, Font = f, AutoSize = false, UseMnemonic = false };
-            l.SetBounds(L, y, Wd, LineH(f));
-            Controls.Add(l); y += LineH(f);
-            return l;
+            var t = new PageText(this, text, new Rectangle(x, y, w, 17), c, right ? TextFormatFlags.Right : TextFormatFlags.Left);
+            texts.Add(t);
+            return t;
         }
 
-        protected const int BarW = 10, BarGap = 6;
-
-        // A scrolling box with the green scrollbar. Add the content to the returned panel, contentW wide.
-        // The panel is wider than what's visible by Windows' own scrollbar, which sits outside the visible part.
-        protected ScrollInner ScrollBox(int height, out int contentW)
+        // "Last 30 days ─────────────── 5 a day". The returned text is the one on the right.
+        protected PageText LastTitle;   // the title of the group made last
+        protected PageText Group(string title, string right, int x, int y, int w)
         {
-            var clip = new Panel { BackColor = Theme.Bg };
-            clip.SetBounds(L, y, Wd - BarW - BarGap, height);
-            var inner = new ScrollInner { AutoScroll = true, BackColor = Theme.Bg };
-            inner.SetBounds(0, 0, clip.Width + SystemInformation.VerticalScrollBarWidth, height);
-            clip.Controls.Add(inner);
-            var bar = new TermScrollBar();
-            bar.SetBounds(L + Wd - BarW, y, BarW, height);
-            bar.Read = () => new[] { inner.DisplayRectangle.Height, inner.ClientSize.Height, -inner.AutoScrollPosition.Y };
-            bar.Write = v => { inner.AutoScrollPosition = new Point(0, v); };
-            inner.Scrolled += bar.Sync;
-            Controls.Add(clip); Controls.Add(bar);
-            contentW = clip.Width;
-            y += height;
-            return inner;
+            var t = LastTitle = Say(title, x, y, w, Theme.Text);
+            var r = right == null ? null : Say(right, x + w / 2, y, w / 2, Theme.Muted, true);
+            drawings.Add(g => Theme.Groove(g, x + Theme.Width(t.Text, Font) + 10, x + w - (r == null || r.Text == "" ? 1 : Theme.Width(r.Text, Font) + 10), y + 9));
+            return r;
         }
 
-        // the same for a rich text box (the log)
-        protected TermScrollBar ScrollText(SyncRichTextBox box, int height)
+        protected T Put<T>(T c, int x, int y) where T : Control { c.Location = new Point(x, y); Controls.Add(c); return c; }
+        protected T Put<T>(T c, int x, int y, int w, int h) where T : Control { c.SetBounds(x, y, w, h); Controls.Add(c); return c; }
+
+        protected override void OnPaint(PaintEventArgs e)
         {
-            var clip = new Panel { BackColor = box.BackColor };
-            clip.SetBounds(L, y, Wd - BarW - BarGap, height);
-            box.ScrollBars = RichTextBoxScrollBars.ForcedVertical;
-            box.SetBounds(0, 0, clip.Width + SystemInformation.VerticalScrollBarWidth, height);
-            clip.Controls.Add(box);
-            var bar = new TermScrollBar();
-            bar.SetBounds(L + Wd - BarW, y, BarW, height);
-            bar.Read = () => new[] { box.LineCount, box.VisibleLines, box.FirstVisibleLine };
-            bar.Write = v => box.ScrollLines(v - box.FirstVisibleLine);
-            box.Scrolled += bar.Sync;
-            Controls.Add(clip); Controls.Add(bar);
-            y += height;
-            return bar;
+            e.Graphics.Clear(Theme.Bg);
+            foreach (var d in drawings) d(e.Graphics);
+            foreach (var t in texts) if (t.R.IntersectsWith(e.ClipRectangle)) Theme.Draw(e.Graphics, t.Text, Font, t.R, t.Color, t.Align);
         }
 
-        // a line of text that wraps onto as many lines as it needs within the window width
-        protected Label Note(string text, Color color, Font font, int indent)
-        {
-            int w = Wd - indent;
-            var sz = Theme.MeasureWrapped(text, font, w - 10);   // a label keeps a few px of padding, so wrap a bit early
-            var l = new Label { Text = text, ForeColor = color, Font = font, AutoSize = false, UseMnemonic = false };
-            l.SetBounds(L + indent, y, w, sz.Height + 6);
-            Controls.Add(l); y += sz.Height + 8;
-            return l;
-        }
-
-        protected void Section(string title)
-        {
-            y += 8;
-            Text_(Theme.Rule(title, Font, Wd - 4), Theme.Hi);
-        }
-
-        protected void Field(string label, Control box)
-        {
-            string k = label + " ";
-            int labW = Theme.Measure("secret ........", Font).Width + 10;
-            var l = new Label { Text = k + new string('.', Math.Max(2, 15 - k.Length)), ForeColor = Theme.Dim, AutoSize = false, UseMnemonic = false };
-            int h = LineH(Font) + 2;
-            l.SetBounds(L, y + 3, labW, h - 4);
-            box.SetBounds(L + labW, y, Wd - labW, h);
-            Controls.Add(l); Controls.Add(box); y += h + 6;
-        }
-
-        protected void KeyValue(string key, string value, Color valueColor, out Label valueLabel)
-        {
-            string k = key + " ";
-            int labW = Theme.Measure("all-time ........", Font).Width + 10;
-            var l = new Label { Text = k + new string('.', Math.Max(2, 17 - k.Length)), ForeColor = Theme.Dim, AutoSize = false, UseMnemonic = false };
-            valueLabel = new Label { Text = value, ForeColor = valueColor, AutoSize = false, UseMnemonic = false };
-            int h = LineH(Font);
-            l.SetBounds(L, y, labW, h); valueLabel.SetBounds(L + labW, y, Wd - labW, h);
-            Controls.Add(l); Controls.Add(valueLabel); y += h;
-        }
-
-        protected void Toggle(AsciiToggle t, string caption, bool value)
-        {
-            t.Caption = caption; t.Checked = value;
-            t.SetBounds(L, y, Wd, LineH(Font));
-            Controls.Add(t); y += LineH(Font);
-        }
-
-        protected void Link(string text, string target, int indent, bool small)
-        {
-            var l = new LinkLabel { Text = text, LinkColor = small ? Theme.Dim : Theme.Hi, ActiveLinkColor = Theme.Hi, VisitedLinkColor = small ? Theme.Dim : Theme.Hi,
-                LinkBehavior = LinkBehavior.HoverUnderline, AutoSize = true, UseMnemonic = false, Font = small ? Theme.Mono(9f) : Font, Left = L + indent, Top = y };
-            l.LinkClicked += (s, e) => SettingsForm.OpenUrl(target);
-            Controls.Add(l); y += LineH(l.Font);
-        }
+        protected string ProfileUrl(Settings st, string tail) { return st.UserName != "" ? "https://www.last.fm/user/" + Uri.EscapeDataString(st.UserName) + tail : "https://www.last.fm"; }
     }
 
     // ================================================================ the app window: one window, a tab per page
-    // The pages (stats, history, log, settings, about) are the AsciiForms, placed inside as tabs.
     // A page is made the first time its tab is opened. The window keeps its width; its height follows the page.
-    class AppWindow : Form
+    class AppWindow : VWindow
     {
         public static readonly string[] Tabs = { "stats", "history", "log", "settings", "about" };
-        readonly Dictionary<string, Func<AsciiForm>> make;
-        readonly Dictionary<string, AsciiForm> pages = new Dictionary<string, AsciiForm>();
-        readonly TabStrip strip;
-        string current;
+        readonly Dictionary<string, Func<AppPage>> make;
+        readonly Dictionary<string, AppPage> pages = new Dictionary<string, AppPage>();
+        readonly Rectangle[] tabs = new Rectangle[Tabs.Length];
+        const int SheetX = 13, SheetY = 62, Pad = 15, StatusH = 32;   // the sheet the tabs belong to, and the space inside it
+        string current = "";
+        int hotTab = -1;
+        string song = "", note = "", user = "";
+        Color led = Color.Empty;
 
-        public AppWindow(Icon icon, Dictionary<string, Func<AsciiForm>> factories)
+        public AppWindow(Icon icon, Dictionary<string, Func<AppPage>> factories) : base(true)
         {
             make = factories;
-            FormBorderStyle = FormBorderStyle.FixedSingle;
-            MaximizeBox = false;
-            StartPosition = FormStartPosition.CenterScreen;
-            BackColor = Theme.Bg; ForeColor = Theme.Text;
-            Font = Theme.Mono(10f);
-            AutoScaleMode = AutoScaleMode.None;
             Icon = icon;
-            HandleCreated += (s, e) => Theme.DarkTitleBar(this);
-
-            strip = new TabStrip(Tabs, Font);
-            strip.Location = Point.Empty;
-            strip.Selected += name => ShowTab(name);
-            Controls.Add(strip);
-            FormClosed += (s, e) => { foreach (var p in pages.Values) try { p.Close(); } catch { } };
+            Text = "V's Last.fm Scrobbler";
+            int x = SheetX;
+            for (int i = 0; i < Tabs.Length; i++)
+            {
+                int w = Theme.Width(Title(Tabs[i]), Font) + 32;
+                tabs[i] = new Rectangle(x, SheetY - 24, w, 25);
+                x += w + 1;
+            }
+            FormClosed += (s, e) => { foreach (var p in pages.Values) try { p.Close(); } catch { } Crt.Free(); };
         }
 
+        static string Title(string tab) { return char.ToUpperInvariant(tab[0]) + tab.Substring(1); }
         public string Current { get { return current; } }
+
+        // the bar at the bottom: what's playing, and what happens with it
+        public void SetStatus(string what, string detail, Color light, string account)
+        {
+            if (what == song && detail == note && light == led && account == user) return;
+            song = what; note = detail; led = light; user = account;
+            Invalidate(new Rectangle(0, Height - StatusH, Width, StatusH));
+        }
 
         public void ShowTab(string name)
         {
-            Func<AsciiForm> factory;
+            Func<AppPage> factory;
             if (!make.TryGetValue(name, out factory)) return;
-            AsciiForm page;
+            AppPage page;
             if (!pages.TryGetValue(name, out page))
             {
                 page = factory();
@@ -448,7 +137,7 @@ namespace ITunesScrobbler
                 page.TopLevel = false;
                 page.FormBorderStyle = FormBorderStyle.None;
                 page.ClientSize = size;
-                page.Location = new Point(0, strip.Height);
+                page.Location = new Point(SheetX + Pad, SheetY + Pad);
                 Controls.Add(page);
                 pages[name] = page;
                 page.Show();
@@ -457,16 +146,56 @@ namespace ITunesScrobbler
             page.Visible = true;
             page.BringToFront();
             current = name;
-            strip.Active = name;
-            Text = "V's Last.fm Scrobbler // " + name;
 
-            int w = Math.Max(page.Width, strip.MinWidth);
-            strip.Width = w;
-            ClientSize = new Size(w, strip.Height + page.Height);
+            ClientSize = new Size(AppPage.Wd + (SheetX + Pad) * 2, SheetY + Pad * 2 + page.Height + StatusH + 1);
             // a taller page mustn't push the window off the bottom of the screen
             var wa = Screen.FromControl(this).WorkingArea;
             if (Bottom > wa.Bottom) Top = Math.Max(wa.Top, wa.Bottom - Height);
+            Invalidate();
             page.TabShown();
+        }
+
+        int TabAt(Point p) { for (int i = 0; i < tabs.Length; i++) if (tabs[i].Contains(p)) return i; return -1; }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            int i = TabAt(e.Location);
+            if (e.Y >= TitleH) Cursor = i >= 0 && Tabs[i] != current ? Cursors.Hand : Cursors.Default;
+            HotTab(i);
+        }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); HotTab(-1); }
+        void HotTab(int i) { if (i == hotTab) return; hotTab = i; Invalidate(new Rectangle(0, TitleH, Width, SheetY - TitleH + 2)); }
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            int i = TabAt(e.Location);
+            if (e.Button == MouseButtons.Left && i >= 0 && Tabs[i] != current) ShowTab(Tabs[i]);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            var g = e.Graphics;
+            Theme.Edge(g, new Rectangle(SheetX, SheetY, Width - SheetX * 2, Height - StatusH - SheetY), true);
+            for (int i = 0; i < tabs.Length; i++)
+            {
+                bool on = Tabs[i] == current;
+                var r = tabs[i];
+                if (on) r = new Rectangle(r.X, r.Y - 3, r.Width, r.Height + 4);   // in front: taller, and open towards the page
+                using (var b = new SolidBrush(on ? Theme.Bg : Theme.TabBg)) g.FillRectangle(b, r.X, r.Y, r.Width, r.Height - (on ? 0 : 1));
+                using (var p = new Pen(Theme.Light)) { g.DrawLine(p, r.X, r.Y, r.X, r.Bottom - (on ? 2 : 2)); g.DrawLine(p, r.X, r.Y, r.Right - 2, r.Y); }
+                using (var p = new Pen(Theme.Shade)) g.DrawLine(p, r.Right - 1, r.Y, r.Right - 1, r.Bottom - (on ? 3 : 2));
+                Theme.Draw(g, Title(Tabs[i]), Font, new Rectangle(r.X, tabs[i].Y + 1, r.Width, 23), on ? Theme.Sel : i == hotTab ? Color.White : Theme.Muted, TextFormatFlags.HorizontalCenter);
+            }
+
+            int y = Height - StatusH, x = SheetX + 2;
+            if (led != Color.Empty) { Theme.Led(g, x, y + 12, 8, led); x += 18; }
+            int userW = Theme.Width(user, Font), max = Width - SheetX - 14 - userW - x;
+            int songW = Math.Min(Theme.Width(song, Font) + 1, max - (note != "" ? Theme.Width(note, Font) + 10 : 0));
+            Theme.Draw(g, song, Font, new Rectangle(x, y, songW, StatusH), Theme.Text);
+            Theme.Draw(g, note, Font, new Rectangle(x + songW + 9, y, max - songW - 9, StatusH), Theme.Muted);
+            Theme.Draw(g, user, Font, new Rectangle(Width - SheetX - userW - 3, y, userW + 2, StatusH), Theme.Muted);
         }
 
         // Esc closes, Ctrl+Tab / Ctrl+Shift+Tab go through the tabs
@@ -483,252 +212,156 @@ namespace ITunesScrobbler
         }
     }
 
-    // "[ stats ]  history  log  settings  about" with a rule underneath
-    class TabStrip : Control
-    {
-        public event Action<string> Selected;
-        readonly string[] names;
-        readonly Rectangle[] boxes;
-        string active = "";
-        int hot = -1;
-        public readonly int MinWidth;
-
-        public TabStrip(string[] tabNames, Font f)
-        {
-            names = tabNames; Font = f;
-            DoubleBuffered = true; BackColor = Theme.Bg; TabStop = false;
-            int textH = Theme.Measure("Ag[", f).Height;
-            Height = textH + 34;
-            boxes = new Rectangle[names.Length];
-            int x = 18;
-            for (int i = 0; i < names.Length; i++)
-            {
-                int w = Theme.Measure("[ " + names[i] + " ]", f).Width + 10;
-                boxes[i] = new Rectangle(x, 12, w, textH + 12);
-                x += w + 4;
-            }
-            MinWidth = x + 18;
-            Width = MinWidth;
-        }
-
-        public string Active { set { active = value ?? ""; Invalidate(); } }
-
-        int At(Point p) { for (int i = 0; i < boxes.Length; i++) if (boxes[i].Contains(p)) return i; return -1; }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            var g = e.Graphics;
-            g.Clear(Theme.Bg);
-            int baseY = Height - 6;
-            using (var p = new Pen(Theme.Line)) g.DrawLine(p, 18, baseY, Width - 18, baseY);
-            var flags = TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter;
-            for (int i = 0; i < names.Length; i++)
-            {
-                var r = boxes[i];
-                bool on = names[i] == active;
-                if (on)
-                {
-                    using (var b = new SolidBrush(Theme.Field)) g.FillRectangle(b, r.X, r.Y, r.Width, baseY - r.Y);
-                    using (var p = new Pen(Theme.Line)) g.DrawRectangle(p, r.X, r.Y, r.Width - 1, baseY - r.Y);
-                    using (var p = new Pen(Theme.Field)) g.DrawLine(p, r.X + 1, baseY, r.Right - 2, baseY);   // open at the bottom, like a real tab
-                    TextRenderer.DrawText(g, "[ " + names[i] + " ]", Font, r, Theme.Hi, flags);
-                }
-                else TextRenderer.DrawText(g, names[i], Font, r, i == hot ? Theme.Text : Theme.Dim, flags);
-            }
-        }
-
-        // tabs are clickable, so they (and only they) get the hand cursor
-        protected override void OnMouseMove(MouseEventArgs e)
-        {
-            base.OnMouseMove(e);
-            int i = At(e.Location);
-            Cursor = i >= 0 && names[i] != active ? Cursors.Hand : Cursors.Default;
-            if (i != hot) { hot = i; Invalidate(); }
-        }
-
-        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); if (hot != -1) { hot = -1; Invalidate(); } }
-
-        protected override void OnMouseClick(MouseEventArgs e)
-        {
-            base.OnMouseClick(e);
-            int i = At(e.Location);
-            if (i >= 0 && Selected != null) Selected(names[i]);
-        }
-    }
-
-    // ================================================================ settings window
-    class SettingsForm : AsciiForm
+    // ================================================================ settings
+    class SettingsForm : AppPage
     {
         readonly Settings st;
-        readonly TextBox keyBox = Box(), secretBox = Box(), discordId = Box();
-        readonly Label accountLabel = new Label();
-        readonly AsciiButton connectBtn = new AsciiButton("1. connect to last.fm"), finishBtn = new AsciiButton("2. i've allowed access"),
-                             closeBtn = new AsciiButton("save & close");
-        readonly TextBox msStep = Box(), artistStep = Box();
-        readonly Label stepHint = new Label(), artistHint = new Label();
-        readonly AsciiToggle startup = new AsciiToggle(), discordOn = new AsciiToggle(), uploadOn = new AsciiToggle(),
-                             msOn = new AsciiToggle(), artistMsOn = new AsciiToggle(),
-                             updatesOn = new AsciiToggle();
-        string pendingToken;
+        readonly CrtBox account = new CrtBox();
+        readonly VButton accountBtn, applyBtn;
+        readonly VCheck discordOn, uploadOn, msOn, artistMsOn, startup, updatesOn;
+        readonly StepRow total, artist;
+        string discordId;
+        readonly VButton updateBtn = new VButton("Check now");
+        readonly PageText updateText;
+        bool checkingUpdate;
 
-        static TextBox Box() { return new TextBox { BackColor = Theme.Field, ForeColor = Theme.Hi, BorderStyle = BorderStyle.FixedSingle }; }
+        static readonly CultureInfo En = CultureInfo.InvariantCulture;
 
         public SettingsForm(Settings settings, Icon icon)
         {
-            st = settings;
-            Text = "V's Last.fm Scrobbler // settings";
-            Icon = icon;
+            st = settings; Icon = icon; discordId = st.DiscordClientId;
+            const int col = 371, rx = Wd - col, inn = 5;
 
-            Text_("v's last.fm scrobbler  v" + Program.Version, Theme.Hi, Theme.Mono(13f, FontStyle.Bold));
-            Text_("~$ ./settings", Theme.Dim);
+            // ---- left: accounts
+            Group("Last.fm", null, 0, 0, col);
+            account.Content = DrawAccount;
+            Put(account, inn, 30, col - inn * 2, 48);
+            accountBtn = Put(new VButton(""), inn, 94);
+            accountBtn.Click += (s, e) => { using (var d = new AccountDialog(st, Icon)) d.ShowDialog(FindForm()); RefreshAccount(); };
 
-            Section("last.fm");
-            Field("api key", keyBox); keyBox.Text = st.ApiKey;
-            Field("secret", secretBox); secretBox.Text = st.ApiSecret; secretBox.UseSystemPasswordChar = true;
-            Link("get or view your api key at last.fm/api/accounts", "https://www.last.fm/api/accounts", 0, true);
-            accountLabel.AutoSize = false; accountLabel.UseMnemonic = false;
-            accountLabel.SetBounds(L, y + 4, Wd, LineH(Font)); Controls.Add(accountLabel); y += LineH(Font) + 8;
-            connectBtn.Fit(Font); finishBtn.Fit(Font);
-            connectBtn.Location = new Point(L, y);
-            if (connectBtn.Width + 12 + finishBtn.Width <= Wd) finishBtn.Location = new Point(L + connectBtn.Width + 12, y);
-            else { y += connectBtn.Height + 8; finishBtn.Location = new Point(L, y); }   // big display scaling: stack them
-            finishBtn.Enabled = false;
-            Controls.Add(connectBtn); Controls.Add(finishBtn); y += finishBtn.Height + 10;
+            Group("Discord", null, 0, 146, col);
+            discordOn = Put(new VCheck("Show what I'm playing", st.DiscordEnabled, "Uses your own Discord app"), inn, 175);
+            var idBtn = Put(new VButton("Change app ID..."), inn + 25, 222);
+            idBtn.Click += (s, e) =>
+            {
+                using (var d = new DiscordDialog(discordId, Icon))
+                    if (d.ShowDialog(FindForm()) == DialogResult.OK && d.Id != discordId) { discordId = d.Id; Changed(); }
+            };
+            uploadOn = Put(new VCheck("Upload covers Discord can't find", st.UploadCovers, "To catbox.moe, as a public link"), inn, 264);
 
-            Section("discord");
-            Toggle(discordOn, "show what i'm playing on discord", st.DiscordEnabled);
-            Field("app id", discordId); discordId.Text = st.DiscordClientId;
-            Link("create an app at discord.com/developers", "https://discord.com/developers/applications", 0, true);
-            Note("name it \"Apple Music\" and paste its application id above", Theme.Dim, Theme.Mono(9f), 0);
-            Toggle(uploadOn, "upload covers discord can't find", st.UploadCovers);
-            Note("once per album, just the picture, to catbox.moe. anyone with the link can see it", Theme.Dim, Theme.Mono(9f), 0);
+            // ---- right: milestones, system
+            Group("Milestones", null, rx, 0, col);
+            msOn = Put(new VCheck("Every so many scrobbles", st.MilestonesEnabled, " "), rx + inn, 29);
+            total = new StepRow(this, new long[] { 1000, 2500, 5000, 10000, 25000, 50000, 100000 }, st.MilestoneEvery, rx + inn + 25, 76, col - inn * 2 - 25);
+            artistMsOn = Put(new VCheck("Every so many plays of one artist", st.ArtistMilestonesEnabled, " "), rx + inn, 116);
+            artist = new StepRow(this, new long[] { 50, 100, 250, 500, 1000, 2500, 5000 }, st.ArtistMilestoneEvery, rx + inn + 25, 163, col - inn * 2 - 25);
 
-            Section("notifications");
-            var small = Theme.Mono(9f);
-            int capW = Theme.Measure("[x] artist milestone", Font).Width + 14;   // both toggles get the same width so the boxes line up
-            StepRow(msOn, "total milestone", capW, st.MilestonesEnabled, msStep, st.MilestoneEvery, new long[] { 1000, 2500, 5000, 10000, 25000, 50000, 100000 }, "scrobbles");
-            HintLine(stepHint, small);
-            StepRow(artistMsOn, "artist milestone", capW, st.ArtistMilestonesEnabled, artistStep, st.ArtistMilestoneEvery, new long[] { 50, 100, 250, 500, 1000, 2500, 5000 }, "per artist");
-            HintLine(artistHint, small);
-            msStep.TextChanged += (s, e) => UpdateHint();
-            artistStep.TextChanged += (s, e) => UpdateHint();
-            UpdateHint();
+            Group("System", null, rx, 212, col);
+            startup = Put(new VCheck("Start with Windows", Startup.IsEnabled), rx + inn, 241);
+            updatesOn = Put(new VCheck("Check for updates when the app starts", st.CheckUpdates), rx + inn, 274);
+            Put(updateBtn, rx + inn + 25, 308);
+            updateText = Say("", rx + inn + 25 + 104, 312, col - inn - 25 - 104, Theme.Muted);
+            updateBtn.Click += (s, e) =>
+            {
+                if (Updater.Available) { if (Updater.InstallRequested != null) Updater.InstallRequested(); updateText.Text = "Updating, the app restarts by itself"; return; }
+                CheckUpdatesNow();
+            };
+            ShowUpdateState(null);
 
-            Section("system");
-            Toggle(startup, "start with windows", Startup.IsEnabled);
-            Toggle(updatesOn, "check for updates when the app starts", st.CheckUpdates);
-            UpdateRow();
-            y += 14;
-            closeBtn.Fit(Font);
-            closeBtn.Location = new Point(L + Wd - closeBtn.Width, y); Controls.Add(closeBtn);
-            y += closeBtn.Height + 18;
-            ClientSize = new Size(L * 2 + Wd, y);
+            // ---- OK, Cancel, Apply
+            const int by = 408;
+            applyBtn = Put(new VButton("Apply", 84), Wd - 84, by);
+            var cancel = Put(new VButton("Cancel", 84), Wd - 176, by);
+            var ok = Put(new VButton("OK", 84), Wd - 268, by);
+            applyBtn.Enabled = false;
+            applyBtn.Click += (s, e) => Save();
+            cancel.Click += (s, e) => CloseWindow();
+            ok.Click += (s, e) => { Save(); CloseWindow(); };
+            AcceptButton = ok;
+            ClientSize = new Size(Wd, by + 26);
 
-            connectBtn.Click += (s, e) => Connect();
-            finishBtn.Click += (s, e) => Finish();
-            closeBtn.Click += (s, e) => { SaveKeys(); Startup.Set(startup.Checked); CloseWindow(); };
-            AcceptButton = closeBtn;
+            foreach (var c in new[] { discordOn, uploadOn, msOn, artistMsOn, startup, updatesOn }) c.CheckedChanged += (s, e) => Changed();
+            total.Changed += () => { Hints(); Changed(); };
+            artist.Changed += () => { Hints(); Changed(); };
+            Hints();
             RefreshAccount();
         }
 
-        // "[x] total milestone [-] [ 5,000 ] [+] scrobbles": [-]/[+] step through sensible values, or type any number
-        void StepRow(AsciiToggle t, string caption, int captionW, bool on, TextBox box, long value, long[] presets, string tail)
+        void Changed() { applyBtn.Enabled = true; }
+
+        // slider, with the number next to it on a little screen: any number can be typed there too
+        class StepRow
         {
-            int h = LineH(Font), x = L;
-            t.Caption = caption; t.Checked = on;
-            t.SetBounds(x, y, captionW, h); Controls.Add(t); x += captionW;
-            var minus = StepLabel("[-]"); minus.SetBounds(x, y, Theme.Measure("[-]", Font).Width + 8, h); Controls.Add(minus); x += minus.Width + 2;
-            box.Text = value.ToString("N0", CultureInfo.InvariantCulture); box.TextAlign = HorizontalAlignment.Center;
-            int bw = Theme.Measure("000,000", Font).Width + 14;
-            box.SetBounds(x, y + 1, bw, h - 2); Controls.Add(box); x += bw + 2;
-            var plus = StepLabel("[+]"); plus.SetBounds(x, y, Theme.Measure("[+]", Font).Width + 8, h); Controls.Add(plus); x += plus.Width + 6;
-            var tl = new Label { Text = tail, ForeColor = Theme.Text, AutoSize = false, UseMnemonic = false, TextAlign = ContentAlignment.MiddleLeft };
-            tl.SetBounds(x, y, Math.Max(Theme.Measure(tail, Font).Width + 8, L + Wd - x), h); Controls.Add(tl);
-            minus.Click += (s, e) =>
+            readonly VSlider slider;
+            readonly LcdInput box;
+            long value;
+            bool busy;
+            public event Action Changed;
+            public long Value { get { return value; } }
+
+            public StepRow(SettingsForm f, long[] steps, long start, int x, int y, int w)
             {
-                long cur = ParseStep(box.Text, value), next = presets.Where(p => p < cur).DefaultIfEmpty(presets[0]).Max();
-                box.Text = next.ToString("N0", CultureInfo.InvariantCulture);
-            };
-            plus.Click += (s, e) =>
-            {
-                long cur = ParseStep(box.Text, value), next = presets.Where(p => p > cur).DefaultIfEmpty(presets[presets.Length - 1]).Min();
-                box.Text = next.ToString("N0", CultureInfo.InvariantCulture);
-            };
-            y += h + 2;
+                value = start;
+                slider = f.Put(new VSlider(steps, start), x, y, w - 80, 24);
+                box = f.Put(new LcdInput(start.ToString("N0", En)), x + w - 66, y - 3, 66, 23);
+                box.Box.TextAlign = HorizontalAlignment.Right;
+                slider.Moved += () => { value = slider.Value; busy = true; box.Box.Text = value.ToString("N0", En); busy = false; Raise(); };
+                box.Box.TextChanged += (s, e) =>
+                {
+                    long v;
+                    if (busy || !long.TryParse(new string(box.Box.Text.Where(char.IsDigit).ToArray()), out v) || v <= 0) return;
+                    value = v; slider.Value = v; Raise();
+                };
+                box.Box.LostFocus += (s, e) => { busy = true; box.Box.Text = value.ToString("N0", En); busy = false; };
+            }
+            void Raise() { if (Changed != null) Changed(); }
         }
 
-        static Label StepLabel(string text)
+        void Hints()
         {
-            var l = new Label { Text = text, ForeColor = Theme.Dim, AutoSize = false, UseMnemonic = false, Cursor = Cursors.Hand, TextAlign = ContentAlignment.MiddleCenter };
-            l.MouseEnter += (s, e) => l.ForeColor = Theme.Hi;
-            l.MouseLeave += (s, e) => l.ForeColor = Theme.Dim;
-            return l;
-        }
-
-        static long ParseStep(string text, long fallback)
-        {
-            long v;
-            string digits = new string((text ?? "").Where(c => char.IsDigit(c)).ToArray());
-            return long.TryParse(digits, out v) && v > 0 ? v : fallback;
-        }
-
-        // small dim explanation under a milestone row, lined up with the caption text
-        void HintLine(Label l, Font f)
-        {
-            l.ForeColor = Theme.Dim; l.AutoSize = false; l.UseMnemonic = false; l.Font = f;
-            int indent = Theme.Measure("[x] ", Font).Width;
-            l.SetBounds(L + indent, y - 2, Wd - indent, LineH(f)); Controls.Add(l); y += LineH(f) + 2;
-        }
-
-        void UpdateHint()
-        {
-            var en = CultureInfo.InvariantCulture;
-            long every = Math.Max(100, ParseStep(msStep.Text, st.MilestoneEvery));
+            long every = Math.Max(100, total.Value), a = Math.Max(10, artist.Value);
             if (LastFmPro.Needed)
             {
                 long n = LocalPlays.All().Count;
-                stepHint.Text = "this pc's scrobbles, " + n.ToString("N0", en) + " so far (all of them needs last.fm pro) · next at " + ((n / every + 1) * every).ToString("N0", en);
+                msOn.Sub = n.ToString("N0", En) + " so far on this PC, next at " + ((n / every + 1) * every).ToString("N0", En);
             }
-            else stepHint.Text = st.LastMilestone >= 0
-                ? "all your last.fm scrobbles · next at " + ((st.LastMilestone / every + 1) * every).ToString("N0", en)
-                : "all your last.fm scrobbles · next one worked out after the first check";
-            long a = Math.Max(10, ParseStep(artistStep.Text, st.ArtistMilestoneEvery));
-            artistHint.Text = "when one artist reaches " + a.ToString("N0", en) + ", " + (a * 2).ToString("N0", en) + ", " + (a * 3).ToString("N0", en) + "… plays" + (LastFmPro.Needed ? " on this pc" : "");
+            else msOn.Sub = st.LastMilestone >= 0 ? "All your scrobbles, next at " + ((st.LastMilestone / every + 1) * every).ToString("N0", En) : "All your scrobbles";
+            artistMsOn.Sub = "At " + a.ToString("N0", En) + ", " + (a * 2).ToString("N0", En) + ", " + (a * 3).ToString("N0", En) + " and so on" + (LastFmPro.Needed ? ", on this PC" : "");
         }
 
-        // [ check for updates ]  up to date (v4.1)   ->   [ update to v4.2 ]  v4.2 is out
-        readonly AsciiButton updateBtn = new AsciiButton("check for updates");
-        readonly Label updateLabel = new Label();
-        bool checkingUpdate;
-
-        void UpdateRow()
+        void DrawAccount(CrtG g)
         {
-            y += 6;
-            updateBtn.Fit(Font);
-            updateBtn.Location = new Point(L, y);
-            updateLabel.AutoSize = false; updateLabel.UseMnemonic = false; updateLabel.ForeColor = Theme.Dim;
-            updateLabel.TextAlign = ContentAlignment.MiddleLeft;
-            Controls.Add(updateBtn); Controls.Add(updateLabel);
-            ShowUpdateState(null);
-            updateBtn.Click += (s, e) =>
-            {
-                if (Updater.Available) { if (Updater.InstallRequested != null) Updater.InstallRequested(); updateLabel.Text = "updating\u2026 the app restarts by itself"; return; }
-                CheckUpdatesNow();
-            };
-            y += updateBtn.Height + 4;
+            bool ok = st.SessionKey != "";
+            g.Fill(new Rectangle(16, 20, 8, 8), ok ? Crt.Ph : Crt.Red);
+            if (!ok) { g.Text("not connected yet", 36, 13, Crt.Red); return; }
+            g.Text("connected as", 36, 13, Crt.Ph);
+            g.Text(Crt.Fit(st.UserName, account.Width - 160), 36 + Crt.WidthF("connected as "), 13, Crt.Hi);
+        }
+
+        void RefreshAccount() { account.Redraw(); accountBtn.Caption(st.SessionKey != "" ? "Change account or key..." : "Connect to Last.fm..."); }
+
+        void Save()
+        {
+            st.DiscordEnabled = discordOn.Checked;
+            st.UploadCovers = uploadOn.Checked;
+            st.DiscordClientId = discordId;
+            st.MilestonesEnabled = msOn.Checked;
+            st.ArtistMilestonesEnabled = artistMsOn.Checked;
+            st.MilestoneEvery = Math.Max(100, total.Value);
+            st.ArtistMilestoneEvery = Math.Max(10, artist.Value);
+            st.CheckUpdates = updatesOn.Checked;
+            st.Save();
+            if (Startup.IsEnabled != startup.Checked) Startup.Set(startup.Checked);
+            applyBtn.Enabled = false;
         }
 
         void ShowUpdateState(string message)
         {
             bool newer = Updater.Available;
-            updateBtn.Text = newer ? "[ update to v" + Updater.LatestVersion + " ]" : "[ check for updates ]";
-            updateBtn.Fit(Font);
-            updateBtn.ForeColor = newer ? Theme.Warn : Theme.Hi;
-            updateBtn.FlatAppearance.BorderColor = ControlPaint.Dark(updateBtn.ForeColor, 0.45f);
-            updateLabel.Text = message ?? (newer ? "v" + Updater.LatestVersion + " is out (you have v" + Program.Version + ")"
-                : Updater.LatestTag != null ? "you're up to date (v" + Program.Version + ")" : "you have v" + Program.Version);
-            updateLabel.ForeColor = newer ? Theme.Warn : Theme.Dim;
-            updateLabel.SetBounds(updateBtn.Right + 12, updateBtn.Top, Math.Max(10, L + Wd - updateBtn.Right - 12), updateBtn.Height);
+            updateBtn.Caption(newer ? "Update to " + Updater.LatestVersion : "Check now", 92);
+            updateBtn.Accent = newer ? Theme.Warn : Theme.Text;
+            updateText.Text = message ?? (newer ? "You have version " + Program.Version : Updater.LatestTag != null ? "Up to date, version " + Program.Version : "You have version " + Program.Version);
+            updateText.Color = message != null ? Theme.Warn : Theme.Muted;
         }
 
         void CheckUpdatesNow()
@@ -736,64 +369,87 @@ namespace ITunesScrobbler
             if (checkingUpdate) return;
             checkingUpdate = true;
             updateBtn.Enabled = false;
-            updateLabel.Text = "checking github\u2026"; updateLabel.ForeColor = Theme.Dim;
+            updateText.Text = "Checking GitHub..."; updateText.Color = Theme.Muted;
             ThreadPool.QueueUserWorkItem(_ =>
             {
                 string error = null;
                 try { Updater.Check(); }
-                catch (Exception ex) { error = "couldn't reach github: " + ex.Message.ToLowerInvariant(); }
-                if (error == null && Updater.Changed != null) Updater.Changed();   // the tray menu shows "update to ..." too
-                try
-                {
-                    BeginInvoke((Action)(() =>
-                    {
-                        checkingUpdate = false;
-                        updateBtn.Enabled = true;
-                        ShowUpdateState(error);
-                        if (error != null) updateLabel.ForeColor = Theme.Warn;
-                    }));
-                }
-                catch { }
+                catch (Exception ex) { error = "Couldn't reach GitHub"; Log.Write("Update check failed: " + ex.Message); }
+                if (error == null && Updater.Changed != null) Updater.Changed();   // the tray menu shows "Update to ..." too
+                try { BeginInvoke((Action)(() => { checkingUpdate = false; updateBtn.Enabled = true; ShowUpdateState(error); })); } catch { }
             });
         }
 
-        void RefreshAccount()
+        public static void OpenUrl(string url) { try { Process.Start(url); } catch { } }
+    }
+
+    // a small window with a few fields
+    class VDialog : VWindow
+    {
+        protected const int Wd = 420, X = 18;
+        readonly List<PageText> texts = new List<PageText>();
+        public VDialog(string title, Icon icon) : base(false)
         {
+            Text = title; Icon = icon; StartPosition = FormStartPosition.CenterParent; ShowInTaskbar = false;
+        }
+        protected PageText Say(string t, int y, Color c) { var p = new PageText(this, t, new Rectangle(X, y, Wd - X * 2, 17), c, TextFormatFlags.Left); texts.Add(p); return p; }
+        protected T Put<T>(T c, int x, int y, int w, int h) where T : Control { c.SetBounds(x, y, w, h); Controls.Add(c); return c; }
+        protected T Put<T>(T c, int x, int y) where T : Control { c.Location = new Point(x, y); Controls.Add(c); return c; }
+        protected override void OnPaint(PaintEventArgs e) { base.OnPaint(e); foreach (var t in texts) Theme.Draw(e.Graphics, t.Text, Font, t.R, t.Color, t.Align); }
+        protected override bool ProcessCmdKey(ref Message msg, Keys k) { if (k == Keys.Escape) { Close(); return true; } return base.ProcessCmdKey(ref msg, k); }
+    }
+
+    // API key, secret and the two steps of logging in
+    class AccountDialog : VDialog
+    {
+        readonly Settings st;
+        readonly LcdInput key, secret;
+        readonly CrtBox screen = new CrtBox();
+        readonly VButton connect, finish;
+        string token, message; Color color;
+
+        public AccountDialog(Settings settings, Icon icon) : base("Last.fm account", icon)
+        {
+            st = settings;
+            Say("API key", 44, Theme.Text);
+            key = Put(new LcdInput(st.ApiKey), X, 64, Wd - X * 2, 28);
+            Say("Shared secret", 104, Theme.Text);
+            secret = Put(new LcdInput(st.ApiSecret, true), X, 124, Wd - X * 2, 28);
+            var get = Put(new VButton("Get an API key"), X, 164);
+            get.Click += (s, e) => SettingsForm.OpenUrl("https://www.last.fm/api/accounts");
+
+            screen.Content = g => { int y = 12; foreach (var line in Crt.Wrap(message, screen.Width - 32)) { g.Text(line, 16, y, color); y += Crt.LineH; } };
+            Put(screen, X, 206, Wd - X * 2, 68);
             bool ok = st.SessionKey != "";
-            accountLabel.Text = ok ? "> connected as " + st.UserName : "> not connected yet";
-            accountLabel.ForeColor = ok ? Theme.Hi : Theme.Bad;
+            Tell(ok ? "connected as " + st.UserName : "paste your key and secret, then press 1", ok ? Crt.Ph : Crt.Dim);
+
+            connect = Put(new VButton("1. Connect"), X, 290);
+            finish = Put(new VButton("2. I've allowed access"), X + connect.Width + 8, 290);
+            finish.Enabled = false;
+            var close = Put(new VButton("Close", 84), Wd - X - 84, 290);
+            connect.Click += (s, e) => Connect();
+            finish.Click += (s, e) => Finish();
+            close.Click += (s, e) => Close();
+            ClientSize = new Size(Wd, 334);
         }
 
-        void SaveKeys()
-        {
-            string k = keyBox.Text.Trim(), s = secretBox.Text.Trim();
-            if (k != st.ApiKey || s != st.ApiSecret) { LastFmPro.NewKey(); st.SessionKey = ""; st.UserName = ""; }   // new key -> new login
-            st.ApiKey = k; st.ApiSecret = s;
-            st.DiscordEnabled = discordOn.Checked;
-            st.UploadCovers = uploadOn.Checked;
-            st.DiscordClientId = discordId.Text.Trim();
-            st.MilestonesEnabled = msOn.Checked;
-            st.ArtistMilestonesEnabled = artistMsOn.Checked;
-            st.MilestoneEvery = Math.Max(100, ParseStep(msStep.Text, st.MilestoneEvery));
-            st.ArtistMilestoneEvery = Math.Max(10, ParseStep(artistStep.Text, st.ArtistMilestoneEvery));
-            st.CheckUpdates = updatesOn.Checked;
-            st.Save();
-        }
+        void Tell(string text, Color c) { message = text; color = c; screen.Redraw(); }
 
         void Connect()
         {
-            SaveKeys();
-            if (st.ApiKey == "" || st.ApiSecret == "") { MessageBox.Show(this, "Enter your API key and shared secret first."); return; }
+            string k = key.Box.Text.Trim(), s = secret.Box.Text.Trim();
+            if (k == "" || s == "") { Tell("enter your api key and shared secret first", Crt.Amber); return; }
+            if (k != st.ApiKey || s != st.ApiSecret) { LastFmPro.NewKey(); st.SessionKey = ""; st.UserName = ""; }   // new key -> new login
+            st.ApiKey = k; st.ApiSecret = s; st.Save();
             try
             {
-                var api = new LastFm(st.ApiKey, st.ApiSecret);
-                pendingToken = api.GetToken();
-                OpenUrl(api.AuthUrl(pendingToken));
-                finishBtn.Enabled = true;
-                accountLabel.Text = "> click \"yes, allow access\" in your browser, then press 2";
-                accountLabel.ForeColor = Theme.Warn;
+                var api = new LastFm(k, s);
+                token = api.GetToken();
+                SettingsForm.OpenUrl(api.AuthUrl(token));
+                finish.Enabled = true;
+                Tell("click \"yes, allow access\" in your browser, then press 2", Crt.Amber);
             }
-            catch (Exception ex) { MessageBox.Show(this, "Couldn't reach Last.fm:\n" + ex.Message + "\n\nCheck the API key and secret."); }
+            catch (Exception ex) { Tell("couldn't reach last.fm: " + ex.Message.ToLowerInvariant(), Crt.Red); }
         }
 
         void Finish()
@@ -801,208 +457,208 @@ namespace ITunesScrobbler
             try
             {
                 string sk, user;
-                new LastFm(st.ApiKey, st.ApiSecret).GetSession(pendingToken, out sk, out user);
+                new LastFm(st.ApiKey, st.ApiSecret).GetSession(token, out sk, out user);
                 st.SessionKey = sk; st.UserName = user; st.Save();
-                finishBtn.Enabled = false;
+                finish.Enabled = false;
                 Log.Write("Connected as " + user);
-                RefreshAccount();
+                Tell("connected as " + user, Crt.Hi);
             }
-            catch (Exception ex) { MessageBox.Show(this, "Not authorised yet:\n" + ex.Message + "\n\nAllow access in the browser first, then try again."); }
+            catch (Exception ex) { Tell("not allowed yet: " + ex.Message.ToLowerInvariant(), Crt.Red); }
         }
-
-        public static void OpenUrl(string url) { try { Process.Start(url); } catch { } }
     }
 
-    // ================================================================ about window
-    class AboutForm : AsciiForm
+    class DiscordDialog : VDialog
     {
+        readonly LcdInput box;
+        public string Id { get { return box.Box.Text.Trim(); } }
+
+        public DiscordDialog(string id, Icon icon) : base("Discord app", icon)
+        {
+            Say("Application ID", 44, Theme.Text);
+            box = Put(new LcdInput(id), X, 64, Wd - X * 2, 28);
+            Say("Create an app on Discord's developer page, name it", 104, Theme.Muted);
+            Say("\"Apple Music\" and paste its application ID above.", 122, Theme.Muted);
+            var open = Put(new VButton("Open the developer page"), X, 158);
+            open.Click += (s, e) => SettingsForm.OpenUrl("https://discord.com/developers/applications");
+            var ok = Put(new VButton("OK", 84), Wd - X - 176, 158);
+            var cancel = Put(new VButton("Cancel", 84), Wd - X - 84, 158);
+            ok.Click += (s, e) => { DialogResult = DialogResult.OK; Close(); };
+            cancel.Click += (s, e) => Close();
+            AcceptButton = ok;
+            ClientSize = new Size(Wd, 202);
+        }
+    }
+
+    // ================================================================ about
+    class AboutForm : AppPage
+    {
+        // the V'S sign: 5 blocks high
+        static readonly string[][] Letters = { new[] { "#...#", "#...#", "#...#", ".#.#.", "..#.." }, new[] { "#", "#", ".", ".", "." }, new[] { ".####", "#....", ".###.", "....#", "####." } };
+        string plays = "...";
+
         public AboutForm(Settings st, Icon icon)
         {
-            Text = "V's Last.fm Scrobbler // about";
             Icon = icon;
-
-            var logoFont = Theme.Mono(9f, FontStyle.Bold);
-            string logoText = BlockLetters.Draw("V'S");
-            var logo = new Label { Text = logoText, ForeColor = Theme.Hi, Font = logoFont, AutoSize = true, UseMnemonic = false, Left = L, Top = y };
-            Controls.Add(logo); y += Theme.Measure("X", logoFont).Height * 5 + 14;
-            Text_("v's last.fm scrobbler", Theme.Hi, Theme.Mono(13f, FontStyle.Bold));
-            Text_("~$ ./about", Theme.Dim);
-
-            Section("info");
-            Label dummy, allTime;
-            KeyValue("version", Program.Version + (Updater.Available ? "  \u00b7  v" + Updater.LatestVersion + " is out (tray menu > update)" : ""),
-                Updater.Available ? Theme.Warn : Theme.Hi, out dummy);
-            KeyValue("user", st.UserName != "" ? st.UserName : "not connected", st.UserName != "" ? Theme.Hi : Theme.Bad, out dummy);
-            KeyValue("all-time", "loading...", Theme.Hi, out allTime);
-            KeyValue("made by", "Vista, 2026", Theme.Hi, out dummy);
-
-            Section("what's new in v" + Program.Version);
-            foreach (var line in PatchNotes.Lines) Note("+ " + line, Theme.Text, Font, 0);
-            Link("> all versions and notes on github", Updater.RepoUrl + "/releases", 0, true);
-
-            Section("links");
-            Link("> your last.fm profile", st.UserName != "" ? "https://www.last.fm/user/" + Uri.EscapeDataString(st.UserName) : "https://www.last.fm", 0, false);
-            Link("> app folder", Settings.AppDir, 0, false);
-            Link("> readme", Path.Combine(Settings.AppDir, "README.txt"), 0, false);
-            Link("> releases on github", Updater.RepoUrl + "/releases", 0, false);
-            y += 12;
-            var close = new AsciiButton("close");
-            close.Fit(Font); close.Location = new Point(L + Wd - close.Width, y);
-            close.Click += (s, e) => CloseWindow();
-            Controls.Add(close); CancelButton = close; AcceptButton = close;
-            y += close.Height + 18;
-            ClientSize = new Size(L * 2 + Wd, y);
-
-            if (st.IsConfigured && st.UserName != "")
-                ThreadPool.QueueUserWorkItem(_ =>
+            var head = new CrtBox();
+            head.Content = g =>
+            {
+                int x = 31;
+                foreach (var l in Letters)
                 {
-                    string text;
-                    try { text = new LastFm(st.ApiKey, st.ApiSecret).GetPlayCount(st.UserName).ToString("N0", CultureInfo.InvariantCulture) + " scrobbles"; }
-                    catch (Exception ex)
-                    {
-                        var le = ex as LastFmException;
-                        text = le != null && le.Code == LastFmPro.Code ? LocalPlays.All().Count.ToString("N0", CultureInfo.InvariantCulture) + " from this pc (all of them: needs last.fm pro)" : "couldn't reach last.fm";
-                    }
-                    try { BeginInvoke((Action)(() => allTime.Text = text)); } catch { }
-                });
-            else allTime.Text = "-";
+                    for (int r = 0; r < 5; r++) for (int c = 0; c < l[r].Length; c++) g.Fill(new Rectangle(x + c * 16, 38 + r * 16, 14, 14), l[r][c] == '#' ? Crt.Hi : Color.FromArgb(4, 14, 8));
+                    x += l[0].Length * 16 + 12;
+                }
+                string[] k = { "version", "user", "plays", "made by" };
+                string[] v = { Program.Version + (Updater.Available ? ", " + Updater.LatestVersion + " is out" : ""), st.UserName != "" ? st.UserName : "not connected", plays, "Vista, 2026" };
+                for (int i = 0; i < 4; i++)
+                {
+                    g.Text(k[i], 470, 27 + i * 25, Crt.Dim);
+                    g.Text(Crt.Fit(v[i], Wd - 566 - 14), 566, 27 + i * 25, i == 0 && Updater.Available ? Crt.Amber : i == 1 && st.UserName == "" ? Crt.Red : Crt.Hi);
+                }
+            };
+            Put(head, 0, 0, Wd, 154);
+
+            int y = 166;
+            Group("What's new in " + Program.Version, null, 0, y, Wd);
+            y += 22;
+            var lines = new List<KeyValuePair<bool, string>>();
+            foreach (var n in PatchNotes.Lines) { bool first = true; foreach (var l in Crt.Wrap(n, Wd - 60)) { lines.Add(new KeyValuePair<bool, string>(first, l)); first = false; } }
+            var news = new CrtBox();
+            news.Content = g =>
+            {
+                int ty = 12;
+                for (int i = 0; i < lines.Count; i++)
+                {
+                    if (i > 0 && lines[i].Key) ty += 8;
+                    if (lines[i].Key) g.Text("+", 17, ty, Crt.Hi);
+                    g.Text(lines[i].Value, 38, ty, Crt.Ph);
+                    ty += Crt.LineH;
+                }
+            };
+            int h = 24 + lines.Count * Crt.LineH + (PatchNotes.Lines.Length - 1) * 8;
+            Put(news, 0, y, Wd, h);
+            y += h + 16;
+
+            int x2 = 0;
+            foreach (var b in new[] { Tuple.Create("Last.fm profile", ProfileUrl(st, "")), Tuple.Create("App folder", Settings.AppDir), Tuple.Create("Readme", Path.Combine(Settings.AppDir, "README.txt")), Tuple.Create("Releases on GitHub", Updater.RepoUrl + "/releases") })
+            {
+                string target = b.Item2;
+                var btn = Put(new VButton(b.Item1), x2, y);
+                btn.Click += (s, e) => SettingsForm.OpenUrl(target);
+                x2 += btn.Width + 8;
+            }
+            ClientSize = new Size(Wd, y + 26);
+
+            if (!st.IsConfigured || st.UserName == "") { plays = "-"; return; }
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                string text;
+                try { text = new LastFm(st.ApiKey, st.ApiSecret).GetPlayCount(st.UserName).ToString("N0", CultureInfo.InvariantCulture); }
+                catch (Exception ex)
+                {
+                    var le = ex as LastFmException;
+                    text = le != null && le.Code == LastFmPro.Code ? LocalPlays.All().Count.ToString("N0", CultureInfo.InvariantCulture) + " from this pc" : "couldn't reach last.fm";
+                }
+                plays = text;
+                try { BeginInvoke((Action)(() => head.Redraw())); } catch { }
+            });
         }
     }
 
-    // ================================================================ dark tray menu
-    // Paints the tray menu in the green terminal look. It only runs while the menu is open:
-    // Windows asks it to draw when the menu appears or an item is hovered, nothing in between.
-    class DarkMenuColors : ProfessionalColorTable
+    // ================================================================ tray menu
+    // Runs only while the menu is open. The first item is a small screen with what's playing; lines that don't
+    // fit scroll (the tray app's timer moves StatusScroll).
+    class VMenuColors : ProfessionalColorTable
     {
         public override Color ToolStripDropDownBackground { get { return Theme.Bg; } }
-        public override Color MenuBorder { get { return Color.FromArgb(27, 58, 40); } }
-        public override Color MenuItemBorder { get { return Color.FromArgb(18, 48, 31); } }
-        public override Color MenuItemSelected { get { return Color.FromArgb(18, 48, 31); } }
+        public override Color MenuBorder { get { return Theme.Shade; } }
         public override Color ImageMarginGradientBegin { get { return Theme.Bg; } }
         public override Color ImageMarginGradientMiddle { get { return Theme.Bg; } }
         public override Color ImageMarginGradientEnd { get { return Theme.Bg; } }
-        public override Color SeparatorDark { get { return Theme.Line; } }
-        public override Color SeparatorLight { get { return Theme.Bg; } }
     }
 
-    class DarkMenuRenderer : ToolStripProfessionalRenderer
+    class VMenuRenderer : ToolStripProfessionalRenderer
     {
-        public Color StatusDot = Color.Empty;   // set by the tray app to match the icon badge
+        public string Line1 = "", Line2 = "";   // Line2 = the artist, or empty
+        public Color LineColor = Crt.Ph;
+        public int StatusScroll;
+        public bool StatusOverflows;            // set while painting
+        Bitmap screen;
+        Crt.Backdrop back;
+        string drawn;                           // what the bitmap shows
 
-        // The status line at the top of the menu. The item's own Text only sets the menu's width;
-        // this is what's drawn. When it's too long it scrolls (the tray app's timer moves StatusScroll).
-        public string StatusLine = "";
-        public int StatusScroll;                // px scrolled so far
-        public bool StatusOverflows;            // set while painting: the line doesn't fit
-        public int StatusCycle;                 // text width + gap = one full loop
-
-        public DarkMenuRenderer() : base(new DarkMenuColors()) { RoundedEdges = false; }
+        public VMenuRenderer() : base(new VMenuColors()) { RoundedEdges = false; }
 
         static string Kind(ToolStripItem item) { return item.Tag as string ?? ""; }
 
+        public void Forget() { if (screen != null) { screen.Dispose(); screen = null; drawn = null; } }
+
+        protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e) { Theme.Edge(e.Graphics, new Rectangle(Point.Empty, e.ToolStrip.Size), true); }
+
         protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
         {
-            string k = Kind(e.Item);
-            if (k == "head" || k == "status" || !e.Item.Selected || !e.Item.Enabled) return;   // headers and status never highlight
-            using (var b = new SolidBrush(Color.FromArgb(18, 48, 31))) e.Graphics.FillRectangle(b, 2, 0, e.Item.Width - 4, e.Item.Height);
+            if (Kind(e.Item) == "status" || !e.Item.Selected || !e.Item.Enabled) return;
+            using (var b = new SolidBrush(Theme.SelBg)) e.Graphics.FillRectangle(b, 0, 0, e.Item.Width, e.Item.Height);
         }
 
         protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
         {
             string k = Kind(e.Item);
-            bool hot = e.Item.Selected && e.Item.Enabled && k != "head" && k != "status";
-            if (k == "status") { DrawStatus(e); return; }
-            if (k == "head")
-            {
-                // disabled items: draw the text ourselves, Windows would grey it out
-                TextRenderer.DrawText(e.Graphics, e.Text, e.TextFont, e.TextRectangle, k == "head" ? Theme.Dim : Theme.Hi,
-                    TextFormatFlags.NoPrefix | TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.SingleLine);
-                return;
-            }
-            if (k == "danger") e.TextColor = Theme.Bad;
-            else if (k == "update") e.TextColor = hot ? Theme.Hi : Theme.Warn;
-            else e.TextColor = hot ? Theme.Hi : Theme.Text;
-            // every item starts with two spaces; the hovered one gets a ">" there instead
-            if (hot && e.Text.StartsWith("  ")) e.Text = "> " + e.Text.Substring(2);
-            base.OnRenderItemText(e);
+            if (k == "status") { DrawStatus(e.Graphics, e.Item); return; }
+            bool hot = e.Item.Selected && e.Item.Enabled;
+            Theme.Draw(e.Graphics, e.Item.Text, e.TextFont, new Rectangle(15, 0, e.Item.Width - 20, e.Item.Height), hot ? Theme.SelText : k == "update" ? Theme.Warn : Theme.Text);
         }
 
-        // "● playing: artist - title": the dot stays put, the text scrolls inside its box when it doesn't fit
-        void DrawStatus(ToolStripItemTextRenderEventArgs e)
+        void DrawStatus(Graphics g, ToolStripItem item)
         {
-            var g = e.Graphics;
-            var tr = e.TextRectangle;
-            int d = Math.Max(6, e.TextFont.Height / 2);
-            if (StatusDot != Color.Empty)
+            var r = new Rectangle(5, 4, item.Width - 10, item.Height - 8);
+            string now = Line1 + "\n" + Line2 + "\n" + StatusScroll + LineColor;
+            if (screen == null || screen.Width != r.Width || screen.Height != r.Height)
             {
-                var r = new Rectangle(tr.X, tr.Y + (tr.Height - d) / 2, d, d);
-                var oldMode = g.SmoothingMode;
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                using (var b = new SolidBrush(StatusDot)) g.FillEllipse(b, r);
-                g.SmoothingMode = oldMode;
+                Forget();
+                screen = new Bitmap(r.Width, r.Height, PixelFormat.Format32bppRgb);
+                back = new Crt.Backdrop(r.Width, r.Height, false);
             }
-            int textX = tr.X + d + Math.Max(6, d);
-            var area = new Rectangle(textX, tr.Y, Math.Max(10, e.Item.Width - textX - 12), tr.Height);
-            const TextFormatFlags flags = TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.PreserveGraphicsClipping;
-            string line = StatusLine ?? "";
-            var size = TextRenderer.MeasureText(g, line, e.TextFont, Size.Empty, flags);
-            int ty = area.Y + (area.Height - size.Height) / 2;
-
-            StatusOverflows = size.Width > area.Width;
-            if (!StatusOverflows)
+            if (now != drawn)
             {
-                TextRenderer.DrawText(g, line, e.TextFont, new Point(area.X, ty), Theme.Hi, flags);
-                return;
+                drawn = now; StatusOverflows = false;
+                Crt.Render(screen, back, new Rectangle(0, 0, r.Width, r.Height), c =>
+                {
+                    c.G.SetClip(new Rectangle(6, 0, r.Width - 12, r.Height));
+                    int y = Line2 == "" ? (r.Height - Crt.LineH) / 2 : (r.Height - Crt.LineH * 2) / 2;
+                    Marquee(c, Line1, y, r.Width, Line2 == "" ? LineColor : Crt.Hi);
+                    if (Line2 != "") Marquee(c, Line2, y + Crt.LineH, r.Width, Crt.Dim);
+                });
             }
-
-            // marquee: the line, a gap, then the line again, so it loops without jumping
-            int gap = TextRenderer.MeasureText(g, "   ·   ", e.TextFont, Size.Empty, flags).Width;
-            StatusCycle = size.Width + gap;
-            var saved = g.Save();
-            g.SetClip(area);
-            int x = area.X - StatusScroll;
-            TextRenderer.DrawText(g, line, e.TextFont, new Point(x, ty), Theme.Hi, flags);
-            TextRenderer.DrawText(g, "   ·   ", e.TextFont, new Point(x + size.Width, ty), Theme.Dim, flags);
-            TextRenderer.DrawText(g, line, e.TextFont, new Point(x + StatusCycle, ty), Theme.Hi, flags);
-            g.Restore(saved);
-
-            // soft edges so the text fades in and out instead of being chopped
-            int fade = Math.Min(18, area.Width / 6);
-            if (StatusScroll > 0) Fade(g, new Rectangle(area.X, area.Y, fade, area.Height), true);
-            Fade(g, new Rectangle(area.Right - fade, area.Y, fade, area.Height), false);
+            g.DrawImageUnscaled(screen, r.Location);
+            Theme.Edge(g, r, false);
         }
 
-        static void Fade(Graphics g, Rectangle r, bool left)
+        // stands still for a moment, runs through once, and starts again
+        void Marquee(CrtG c, string s, int y, int width, Color col)
         {
-            if (r.Width <= 0 || r.Height <= 0) return;
-            var from = left ? Theme.Bg : Color.FromArgb(0, Theme.Bg);
-            var to = left ? Color.FromArgb(0, Theme.Bg) : Theme.Bg;
-            // the brush starts 1 px early: GDI+ gradients otherwise leave a hairline at the edge
-            using (var b = new LinearGradientBrush(new Rectangle(r.X - 1, r.Y, r.Width + 2, r.Height), from, to, LinearGradientMode.Horizontal))
-                g.FillRectangle(b, r);
+            int w = Crt.Width(s), room = width - 24;
+            if (w <= room) { c.Text(s, 12, y, col); return; }
+            StatusOverflows = true;
+            int cycle = w + 40, t = StatusScroll % (cycle + 60), off = Math.Max(0, t - 60);
+            c.Text(s, 12 - off, y, col);
+            c.Text(s, 12 - off + cycle, y, col);
         }
 
-        protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
-        {
-            int y = e.Item.Height / 2;
-            using (var p = new Pen(Theme.Line)) e.Graphics.DrawLine(p, 8, y, e.Item.Width - 8, y);
-        }
-
-        protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e) { e.ArrowColor = Theme.Dim; base.OnRenderArrow(e); }
+        protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e) { Theme.Groove(e.Graphics, 8, e.Item.Width - 9, e.Item.Height / 2 - 1); }
     }
 
-    // ================================================================ hover card (replaces the plain Windows tooltip)
-    // Shown when the mouse rests on the tray icon: a small black & green card with the app name and
-    // the full status line. The icon's own tooltip text is left empty so Windows doesn't show its grey one too.
+    // ================================================================ hover popup (replaces the plain Windows tooltip)
+    // Shown when the mouse rests on the tray icon: cover, song, level meter and progress on a small screen.
+    // The icon's own tooltip text is left empty so Windows doesn't show its grey one too.
     class TrayHoverCard : Form
     {
         readonly NotifyIcon tray;
         readonly System.Windows.Forms.Timer showDelay = new System.Windows.Forms.Timer { Interval = 450 };
         readonly System.Windows.Forms.Timer watch = new System.Windows.Forms.Timer { Interval = 100 };
-        // level meter + progress line: ~30 frames a second, only while the card is open and a song plays
+        // level meter + progress: ~30 frames a second, only while the popup is open and a song plays
         readonly System.Windows.Forms.Timer anim = new System.Windows.Forms.Timer { Interval = 33 };
-        readonly Font titleFont = Theme.Mono(9.75f, FontStyle.Bold), textFont = Theme.Mono(9.75f),
-                     trackFont = Theme.Mono(10.5f, FontStyle.Bold), smallFont = Theme.Mono(8.75f), letterFont = Theme.Mono(20f, FontStyle.Bold);
+        readonly CrtBox screen = new CrtBox();
         Point lastMove;
         DateTime lastMoveAt;
         Rectangle iconRect;          // where the icon is on screen; empty when Windows won't say
@@ -1011,27 +667,19 @@ namespace ITunesScrobbler
         Color dot = Color.Empty;
         Track playing;               // what's playing (null when nothing is)
         bool isPlayingState;         // the app's state is "playing" (not paused / offline / logged out)
-
-        // layout, worked out in Relayout() and used by OnPaint()
-        bool showStatus;
-        Rectangle rCover, rLabel, rTrack, rArtist, rAlbum, rStatus;
-        const int CoverSz = 64;
         public Func<bool> Suppressed;   // true while the tray menu is open
         public Func<PlaybackInfo> Progress;   // where the song is (set by the tray app)
 
-        // bottom row: level meter under the cover (2 x 13 blocks, both rows exactly the same size),
-        // progress line with the scrobble mark next to it
-        const int SegW = 4, SegGap = 1, SegH = 4, RowGap = 2, MeterH = SegH * 2 + RowGap, MinBarW = 120;
-        static readonly Color[] SegOn = { Color.FromArgb(70, 255, 142), Color.FromArgb(242, 225, 76), Color.FromArgb(255, 99, 84) };
-        static readonly Color[] SegOff = { Color.FromArgb(15, 42, 26), Color.FromArgb(42, 39, 16), Color.FromArgb(46, 20, 17) };
-        static readonly SolidBrush[] OnBrush = SegOn.Select(c => new SolidBrush(c)).ToArray(), OffBrush = SegOff.Select(c => new SolidBrush(c)).ToArray();
-        Rectangle rMeter, rProgress, rBar;
+        // meter under the cover: 2 x 13 blocks, whole pixels, so both rows are exactly the same size
+        const int Rim = 7, In = 14, CoverSz = 103, SegW = 7, SegGap = 1, SegH = 5, RowGap = 2, W = 404;
+        static readonly Color[] SegOn = { Color.FromArgb(92, 255, 157), Color.FromArgb(255, 230, 92), Color.FromArgb(255, 106, 88) };
+        static readonly Color[] SegOff = { Color.FromArgb(8, 27, 16), Color.FromArgb(34, 28, 6), Color.FromArgb(40, 14, 10) };
+        const int BlockCount = 30;
+        List<string> title = new List<string>(), statusLines = new List<string>();
+        Rectangle rMeter, rBar;
         bool showRow, hasProgress;
-        int litL, litR;
+        int litL, litR, today;
         string progressKey = "";
-
-        const int Pad = 10, MaxTextW = 340;
-        const string Title = "v's last.fm scrobbler";
 
         public TrayHoverCard(NotifyIcon icon)
         {
@@ -1043,7 +691,9 @@ namespace ITunesScrobbler
             AutoScaleMode = AutoScaleMode.None;
             BackColor = Theme.Bg;
             DoubleBuffered = true;
-            Size = new Size(200, 60);
+            Size = new Size(W, 60);
+            screen.Content = DrawScreen;
+            Controls.Add(screen);
 
             tray.MouseMove += (s, e) => IconMoved();
             Covers.Ready += CoverArrived;
@@ -1081,14 +731,14 @@ namespace ITunesScrobbler
             status = text; dot = dotColor; isPlayingState = playingState;
             playing = nowPlaying == null ? null : new Track { Artist = nowPlaying.Artist, Name = nowPlaying.Name, Album = nowPlaying.Album, Id = nowPlaying.Id };
             if (playing != null) { playing.Normalize(); Covers.ThumbFor(playing); }   // starts fetching the cover so it's ready on hover
-            if (Visible) { Relayout(); Place(); Invalidate(); UpdateAnim(); }
+            if (Visible) { Relayout(); Place(); UpdateAnim(); }
         }
 
         // a cover finished downloading (background thread)
         void CoverArrived()
         {
             if (playing == null || !IsHandleCreated) return;
-            try { BeginInvoke((Action)(() => { if (Visible) Invalidate(); })); } catch { }
+            try { BeginInvoke((Action)(() => { if (Visible) screen.Redraw(); })); } catch { }
         }
 
         void IconMoved()
@@ -1163,103 +813,116 @@ namespace ITunesScrobbler
             int nl = 0, nr = 0;
             if (AudioMeter.Read(out l, out r)) { nl = AudioMeter.Lit(l); nr = AudioMeter.Lit(r); }
             nl = Math.Max(nl, litL - 1); nr = Math.Max(nr, litR - 1);
-            if (nl != litL || nr != litR) { litL = nl; litR = nr; Invalidate(rMeter); }
+            if (nl != litL || nr != litR)
+            {
+                litL = nl; litR = nr;
+                var m = rMeter; m.Inflate(12, 8);   // with the glow around it
+                screen.Redraw(m);
+            }
 
-            // progress: the line appears once the length is known; repaint only when a pixel or the text changes
+            // progress: appears once the length is known; redrawn only when a block or the text changes
             var info = CurrentInfo();
-            if ((info != null) != hasProgress) { Relayout(); Place(); Invalidate(); return; }
+            if ((info != null) != hasProgress) { Relayout(); Place(); return; }
             if (info != null)
             {
-                string key = BarFill(info) + "|" + info.Scrobbled + "|" + info.ScrobbleAt + "|" + info.Note;
-                if (key != progressKey) { progressKey = key; Invalidate(rProgress); }
+                string key = KeyOf(info);
+                if (key != progressKey) { progressKey = key; screen.Redraw(new Rectangle(rBar.X - 12, rBar.Y - 14, screen.Width - rBar.X + 12, screen.Height - rBar.Y + 14)); }
             }
         }
 
-        int BarFill(PlaybackInfo info) { return (int)Math.Round(rBar.Width * PosOf(info) / info.Length); }
+        static string KeyOf(PlaybackInfo i) { return (int)PosOf(i) + "|" + i.Length + "|" + i.Scrobbled + "|" + i.ScrobbleAt + "|" + i.Note; }
 
-        int DotSize { get { return Math.Max(6, textFont.Height / 2); } }
-
-        static Size One(string text, Font f) { return Theme.Measure(text ?? "", f); }
-
+        // [cover]  Track name (up to two lines)
+        // [cover]  Artist
+        // [cover]  Album
+        // [cover]  ########------ (progress, with a mark where the scrobble happens)
+        // [meter]  scrobbled          2:29 / 4:00
+        const int TextX = In + CoverSz + 14, TitlePx = 27;
         void Relayout()
         {
-            int dotW = DotSize + 8;
-            var ts = Theme.Measure(Title, titleFont);
-            int y = Pad + 1 + ts.Height + 8, right = Pad + 1 + Theme.TightWidth(Title, titleFont);
-
+            int sw = W - Rim * 2, tw = sw - TextX - In, h;
             if (playing != null)
             {
-                // [cover]  ● now playing
-                //          Track name (up to two lines)
-                //          Artist
-                //          Album
-                int tx = Pad + 1 + CoverSz + 12, maxW = MaxTextW - CoverSz - 12;
-                rCover = new Rectangle(Pad + 1, y, CoverSz, CoverSz);
-                // heights first, so the text column can sit centred next to the cover
-                int labelH = One("Ag", smallFont).Height, oneTrack = One("Ag", trackFont).Height;
-                var trs = Theme.MeasureWrapped(playing.Name, trackFont, maxW);
-                int trackH = Math.Min(trs.Height, oneTrack * 2 + 2);
-                bool oneLine = trackH <= oneTrack + 1;
-                int artistH = One("Ag", textFont).Height, albumH = playing.Album != "" ? labelH : 0;
-                int colH = labelH + 3 + trackH + 2 + artistH + (albumH > 0 ? 1 + albumH : 0);
-                int ty = y + Math.Max(0, (CoverSz - colH) / 2);
-
-                // drawing boxes get the full measured width (Windows decides on "…" from that);
-                // the card's width comes from the exact widths, so the margins match on both sides
-                rLabel = new Rectangle(tx, ty, Math.Min(maxW, One("now playing", smallFont).Width + dotW), labelH); ty += labelH + 3;
-                rTrack = new Rectangle(tx, ty, Math.Min(maxW, trs.Width + 2), trackH); ty += trackH + 2;
-                rArtist = new Rectangle(tx, ty, Math.Min(maxW, One(playing.Artist, textFont).Width + 2), artistH); ty += artistH + 1;
-                rAlbum = albumH > 0 ? new Rectangle(tx, ty, Math.Min(maxW, One(playing.Album, smallFont).Width + 2), albumH) : Rectangle.Empty;
-                if (albumH > 0) ty += albumH;
-                int textRight = tx + Math.Min(maxW, Math.Max(Theme.TightWidth("now playing", smallFont) + dotW - 2,
-                    Math.Max(oneLine ? Theme.TightWidth(playing.Name, trackFont) : trs.Width,
-                    Math.Max(Theme.TightWidth(playing.Artist, textFont), Theme.TightWidth(playing.Album, smallFont)))));
-                right = Math.Max(right, textRight);
-                y = Math.Max(rCover.Bottom, ty) + 4;
-
-                // bottom row (only while it's playing): meter under the cover, progress line beside it
+                title = Crt.Wrap(playing.Name, tw, TitlePx);
+                if (title.Count > 2) title = new List<string> { title[0], Crt.Fit(string.Join(" ", title.Skip(1)), tw, TitlePx) };
+                int textH = title.Count * 25 + 3 + Crt.LineH + (playing.Album != "" ? Crt.LineH : 0);
                 showRow = isPlayingState;
-                var info = showRow ? CurrentInfo() : null;
-                hasProgress = info != null;
-                rProgress = Rectangle.Empty;
-                if (showRow)
-                {
-                    y += 6;
-                    int lineH = labelH;
-                    rMeter = new Rectangle(Pad + 1, y + Math.Max(0, (lineH - MeterH) / 2), CoverSz, MeterH);
-                    if (hasProgress)
-                    {
-                        right = Math.Max(right, tx + MinBarW + 10 + Theme.TightWidth(Clock(info.Length), smallFont));
-                        rProgress = new Rectangle(tx, y, 0, lineH * 2 + 2);   // width once the card's width is known
-                        y += lineH * 2 + 2 + 4;
-                    }
-                    else y += Math.Max(lineH, MeterH) + 4;
-                }
+                hasProgress = showRow && CurrentInfo() != null;
+                int full = CoverSz + 9 + SegH * 2 + RowGap;
+                int rowsH = showRow ? Math.Max(full, textH + (hasProgress ? 14 + 8 + 5 + Crt.LineH - 4 : 0)) : Math.Max(CoverSz, textH);
+                rMeter = new Rectangle(In, In + CoverSz + 9, CoverSz, SegH * 2 + RowGap);
+                rBar = new Rectangle(TextX, In + rowsH - Crt.LineH - 9, tw, 8);
+                h = In + rowsH + In;
+                if (h < full + In * 2 && showRow) h = full + In * 2;
             }
-            else { showRow = false; hasProgress = false; rProgress = Rectangle.Empty; }
+            else { showRow = false; hasProgress = false; h = 10; }
 
             // the status line: always when nothing plays, otherwise only when something's off (paused, offline...)
-            showStatus = playing == null || !isPlayingState;
-            if (showStatus && playing != null) y += 6;
-            if (showStatus)
+            statusLines = new List<string>();
+            if (playing == null || !isPlayingState)
             {
-                var ss = Theme.MeasureWrapped(status, textFont, MaxTextW - dotW);
-                rStatus = new Rectangle(Pad + 1 + dotW, y, ss.Width + 2, Math.Max(ss.Height, textFont.Height));
-                bool single = ss.Height <= textFont.Height + 1;
-                right = Math.Max(right, rStatus.X + (single ? Theme.TightWidth(status, textFont) : ss.Width));
-                y = rStatus.Bottom + 4;
+                today = playing == null ? LocalPlays.All().Count(p => p.Local.Date == DateTime.Today) : 0;
+                statusLines = Crt.Wrap(status, sw - In * 2 - (today > 0 ? 90 : 0));
+                h += statusLines.Count * Crt.LineH + (playing == null ? 12 : 4);
             }
-            if (hasProgress)
+            else today = 0;
+
+            var info = hasProgress ? CurrentInfo() : null;
+            progressKey = info != null ? KeyOf(info) : "";
+            Size = new Size(W, h + Rim * 2);
+            screen.SetBounds(Rim, Rim, sw, h);
+            screen.Redraw();
+        }
+
+        void DrawScreen(CrtG g)
+        {
+            int sw = screen.Width, y = 11;
+            if (playing != null)
             {
-                // the bar: the space left of the length text, centred on the first line
-                rProgress.Width = right - rProgress.X;
-                var pi = CurrentInfo();
-                int lenW = pi != null ? Theme.TightWidth(Clock(pi.Length), smallFont) : 0;
-                rBar = new Rectangle(rProgress.X, rProgress.Y + One("Ag", smallFont).Height / 2 - 1, Math.Max(10, rProgress.Width - lenW - 10), 3);
+                g.Cover(Covers.ThumbFor(playing), playing.Artist, new Rectangle(In, In, CoverSz, CoverSz), 60);
+                y = In - 1;
+                foreach (var l in title) { g.Text(l, TextX, y, Crt.Hi, TitlePx, 25); y += 25; }
+                y += 3;
+                g.Text(Crt.Fit(playing.Artist, sw - TextX - In), TextX, y, Crt.Ph); y += Crt.LineH;
+                if (playing.Album != "") g.Text(Crt.Fit(playing.Album, sw - TextX - In), TextX, y, Crt.Dim);
+                if (showRow) DrawRow(g);
+                y = screen.Height - 12 - statusLines.Count * Crt.LineH;
             }
-            progressKey = "";
-            Size = new Size(right + Pad + 1, y + Pad - 2);
-            // a drawing box may stick out past the right margin by its overhang allowance: harmless, the card clips it
+            var c = dot == Color.Empty || isPlayingState ? Crt.Ph : status.StartsWith("not connected") ? Crt.Red : status.StartsWith("offline") ? Crt.Amber : Crt.Dim;
+            foreach (var l in statusLines) { g.Text(l, In, y, c); y += Crt.LineH; }
+            if (today > 0) g.Right(today + " today", sw - In, 11, Crt.Dim);
+        }
+
+        void DrawRow(CrtG g)
+        {
+            for (int row = 0; row < 2; row++)
+            {
+                int lit = row == 0 ? litL : litR, yy = rMeter.Y + row * (SegH + RowGap);
+                for (int i = 0; i < AudioMeter.Segments; i++)
+                {
+                    int zone = i < 9 ? 0 : i < 11 ? 1 : 2;
+                    g.Fill(new Rectangle(rMeter.X + i * (SegW + SegGap), yy, SegW, SegH), i < lit ? SegOn[zone] : SegOff[zone]);
+                }
+            }
+
+            var info = hasProgress ? CurrentInfo() : null;
+            if (info == null) return;
+            g.Blocks(rBar, BlockCount, PosOf(info) / info.Length);
+            bool will = info.ScrobbleAt >= 0 && info.ScrobbleAt <= info.Length;
+            if (will && !info.Scrobbled) g.Fill(new Rectangle(rBar.X + (int)Math.Round(rBar.Width * info.ScrobbleAt / info.Length) - 1, rBar.Y - 4, 2, rBar.Height + 8), Crt.Hi);
+            int ty = rBar.Bottom + 4;
+            string time = Clock(PosOf(info)) + " / " + Clock(info.Length);
+            g.Right(time, rBar.Right, ty, Crt.Dim);
+            string note = info.Scrobbled ? "scrobbled" : will ? "scrobbles at " + Clock(info.ScrobbleAt) : info.ScrobbleAt > info.Length ? "too late to scrobble" : info.Note;
+            int room = rBar.Width - Crt.Width(time) - 8;
+            if (will && !info.Scrobbled && Crt.Width(note) > room) note = "at " + Clock(info.ScrobbleAt);
+            g.Text(Crt.Fit(note, room), rBar.X, ty, info.Scrobbled ? Crt.Ph : Crt.Dim);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            e.Graphics.Clear(Theme.Bg);
+            Theme.Edge(e.Graphics, ClientRectangle, true);
         }
 
         // above the icon (taskbar at the bottom, or the hidden-icons flyout), below it for a top taskbar,
@@ -1276,97 +939,6 @@ namespace ITunesScrobbler
             x = Math.Max(wa.Left + 4, Math.Min(x, wa.Right - Width - 4));
             y = Math.Max(wa.Top + 4, Math.Min(y, wa.Bottom - Height - 4));
             Location = new Point(x, y);
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            var g = e.Graphics;
-            g.Clear(Theme.Bg);
-            // a meter / progress frame only repaints the bottom row: skip the rest
-            if (showRow && e.ClipRectangle.Top > rCover.Bottom && !showStatus) { PaintRow(g); return; }
-            using (var p = new Pen(Theme.Line)) g.DrawRectangle(p, 0, 0, Width - 1, Height - 1);
-            using (var p = new Pen(Theme.Dim)) g.DrawLine(p, 1, 1, Width - 2, 1);   // a brighter top edge, like a lit panel
-            var flags = TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
-            var one = flags | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis;
-            TextRenderer.DrawText(g, Title, titleFont, new Point(Pad + 1, Pad + 1), Theme.Hi, flags | TextFormatFlags.SingleLine);
-
-            if (playing != null)
-            {
-                var img = Covers.ThumbFor(playing);
-                if (img != null)
-                {
-                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                    g.DrawImage(img, rCover);
-                    g.PixelOffsetMode = PixelOffsetMode.Default;
-                }
-                else
-                {
-                    using (var b = new SolidBrush(Theme.Field)) g.FillRectangle(b, rCover);
-                    string letter = playing.Artist.Length > 0 ? playing.Artist.Substring(0, 1).ToUpperInvariant() : "?";
-                    TextRenderer.DrawText(g, letter, letterFont, rCover, Theme.Dim, flags | TextFormatFlags.SingleLine | TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
-                }
-                using (var p = new Pen(Theme.Line)) g.DrawRectangle(p, rCover.X, rCover.Y, rCover.Width - 1, rCover.Height - 1);
-
-                int lx = rLabel.X;
-                if (isPlayingState && dot != Color.Empty) { DrawDot(g, lx, rLabel.Y, smallFont.Height); lx += DotSize + 6; }
-                TextRenderer.DrawText(g, "now playing", smallFont, new Rectangle(lx, rLabel.Y, rLabel.Right - lx + DotSize, rLabel.Height), Theme.Dim, one);
-                TextRenderer.DrawText(g, playing.Name, trackFont, rTrack, Theme.Hi, flags | TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis);
-                TextRenderer.DrawText(g, playing.Artist, textFont, rArtist, Theme.Text, one);
-                if (!rAlbum.IsEmpty) TextRenderer.DrawText(g, playing.Album, smallFont, rAlbum, Theme.Dim, one);
-                if (showRow) PaintRow(g);
-            }
-
-            if (showStatus)
-            {
-                if (dot != Color.Empty) DrawDot(g, Pad + 1, rStatus.Y, textFont.Height);
-                TextRenderer.DrawText(g, status, textFont, new Rectangle(rStatus.X, rStatus.Y, rStatus.Width, rStatus.Height + 4), Theme.Text, flags | TextFormatFlags.WordBreak);
-            }
-        }
-
-        void PaintRow(Graphics g)
-        {
-            // level meter: whole pixels only, so both rows come out exactly the same height
-            for (int row = 0; row < 2; row++)
-            {
-                int lit = row == 0 ? litL : litR, yy = rMeter.Y + row * (SegH + RowGap);
-                for (int i = 0; i < AudioMeter.Segments; i++)
-                {
-                    int zone = i < 9 ? 0 : i < 11 ? 1 : 2;
-                    g.FillRectangle(i < lit ? OnBrush[zone] : OffBrush[zone], rMeter.X + i * (SegW + SegGap), yy, SegW, SegH);
-                }
-            }
-
-            var info = hasProgress ? CurrentInfo() : null;
-            if (info == null) return;
-            var flags = TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine;
-            int lineH = One("Ag", smallFont).Height;
-            var bar = rBar;
-            using (var b = new SolidBrush(Theme.Line)) g.FillRectangle(b, bar);
-            int fill = BarFill(info);
-            if (fill > 0) using (var b = new SolidBrush(Theme.Text)) g.FillRectangle(b, bar.X, bar.Y, fill, bar.Height);
-            if (info.ScrobbleAt >= 0 && info.ScrobbleAt <= info.Length)
-            {
-                int mx = bar.X + (int)Math.Round(bar.Width * info.ScrobbleAt / info.Length) - 1;
-                using (var b = new SolidBrush(info.Scrobbled ? Theme.Hi : Theme.Dim)) g.FillRectangle(b, mx, bar.Y - 4, 3, bar.Height + 8);
-            }
-            string len = Clock(info.Length);
-            TextRenderer.DrawText(g, len, smallFont, new Point(rProgress.Right - Theme.TightWidth(len, smallFont), rProgress.Y), Theme.Dim, flags);
-
-            string note; Color c;
-            if (info.Scrobbled) { note = "\u2713 scrobbled"; c = Theme.Hi; }
-            else if (info.ScrobbleAt > info.Length) { note = "not enough left to scrobble"; c = Theme.Dim; }
-            else if (info.ScrobbleAt >= 0) { note = "scrobbles at " + Clock(info.ScrobbleAt); c = Theme.Dim; }
-            else { note = info.Note; c = Theme.Dim; }
-            TextRenderer.DrawText(g, note, smallFont, new Rectangle(rProgress.X, rProgress.Y + lineH + 2, rProgress.Width, lineH), c, flags | TextFormatFlags.EndEllipsis);
-        }
-
-        void DrawDot(Graphics g, int x, int lineY, int lineH)
-        {
-            int d = DotSize;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            using (var b = new SolidBrush(dot)) g.FillEllipse(b, x, lineY + (lineH - d) / 2, d, d);
-            g.SmoothingMode = SmoothingMode.Default;
         }
 
         // ---- where Windows put the icon (Windows 7+). NotifyIcon keeps the window handle and id private.
@@ -1426,12 +998,7 @@ namespace ITunesScrobbler
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing)
-            {
-                Covers.Ready -= CoverArrived;
-                showDelay.Dispose(); watch.Dispose(); anim.Dispose();
-                foreach (var f in new[] { titleFont, textFont, trackFont, smallFont, letterFont }) f.Dispose();
-            }
+            if (disposing) { Covers.Ready -= CoverArrived; showDelay.Dispose(); watch.Dispose(); anim.Dispose(); }
             base.Dispose(disposing);
         }
     }
@@ -1485,21 +1052,6 @@ namespace ITunesScrobbler
             catch { ic = baseIcon; }
             cache[state] = ic;
             return ic;
-        }
-    }
-
-    // ================================================================ block letters for the About tab (3x5 pixels, each 2 characters wide)
-    static class BlockLetters
-    {
-        static readonly Dictionary<char, string[]> Font = new Dictionary<char, string[]>
-        {
-            { 'V', new[] { "#.#", "#.#", "#.#", "#.#", ".#." } }, { 'S', new[] { ".##", "#..", ".#.", "..#", "##." } }, { '\'', new[] { "#", "#", ".", ".", "." } },
-        };
-
-        public static string Draw(string text)
-        {
-            return string.Join("\n", Enumerable.Range(0, 5).Select(row =>
-                string.Join("  ", text.Select(ch => string.Concat(Font[ch][row].Select(px => px == '#' ? "\u2588\u2588" : "  ")))).TrimEnd()));
         }
     }
 }

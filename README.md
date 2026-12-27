@@ -6,7 +6,7 @@ A small Windows tray app that scrobbles what you play in **Apple Music** (the Mi
 - Discord Rich Presence ("Listening to Apple Music", with the cover)
 - Notifications for scrobble milestones
 - A stats tab: today, this week, this month, this year, your streak, this week's top artists and tracks
-- Black & green terminal look, updates itself from this page
+- Looks like an old game menu with glowing green monitor screens, updates itself from this page
 
 Since December 2026 Last.fm answers lookups only when the owner of the API key has Last.fm Pro. Without it, scrobbling, now playing and Discord work as before, and stats and milestones count the plays from your PC.
 
@@ -21,7 +21,7 @@ Needs Windows 10 or 11 and a Last.fm account.
 
 ## Updates
 
-The app checks this repository's releases when it starts (and when you click **check for updates** in Settings). When a new version is out you get a notification, and the tray menu shows **update to vX.Y**. Click it and the app downloads, builds and restarts by itself. Your settings, queued scrobbles and saved plays are kept.
+The app checks this repository's releases when it starts (and when you click **Check now** in Settings). When a new version is out you get a notification, and the tray menu shows **Update to version X.Y**. Click it and the app downloads, builds and restarts by itself. Your settings, queued scrobbles and saved plays are kept.
 
 ## Building by hand
 
@@ -29,4 +29,4 @@ All the code is in `Source\`. `Source\build.bat` builds `V's Last.fm Scrobbler.e
 
 ## License
 
-[MIT](LICENSE) © 2026 Vista. Use it, change it, share it; just keep the copyright notice.
+[MIT](LICENSE) © 2026 Vista. Use it, change it, share it; just keep the copyright notice. The pixel font is [VT323](https://github.com/google/fonts/tree/main/ofl/vt323) by Peter Hull, under the SIL Open Font License (`Source/VT323-LICENSE.txt`).

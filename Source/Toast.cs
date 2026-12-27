@@ -127,96 +127,47 @@ namespace ITunesScrobbler
 #endif
         }
 
-        // Banner image for milestone toasts: the number on a green seven-segment display, unlit segments faintly visible.
+        // Banner image for milestone toasts: the number on a glowing screen in a grey-green frame, like the app itself.
+        // Drawn at half size and doubled, so the pixels stay crisp.
         public static string MilestoneHero(long number)
         {
             try
             {
                 Directory.CreateDirectory(CacheDir);
-                string path = Path.Combine(CacheDir, "hero-milestone-" + number + ".png");
+                string path = Path.Combine(CacheDir, "hero-screen-" + number + ".png");
                 if (File.Exists(path)) return path;
-                string digits = number.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                const float W = 44, H = 80, Gap = 14;
-                float total = digits.Length * W + (digits.Length - 1) * Gap;
-                float scale = Math.Min(560f / total, 150f / H);
-                using (var bmp = new Bitmap(728, 360))
-                using (var g = Graphics.FromImage(bmp))
+                const int W = 364, H = 180;
+                string n = number.ToString("N0", System.Globalization.CultureInfo.InvariantCulture);
+                using (var small = new Bitmap(W, H, PixelFormat.Format32bppRgb))
+                using (var screen = new Bitmap(W - 16, H - 16, PixelFormat.Format32bppRgb))
+                using (var bmp = new Bitmap(W * 2, H * 2, PixelFormat.Format32bppRgb))
                 {
-                    g.SmoothingMode = SmoothingMode.AntiAlias;
-                    g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-                    g.Clear(Color.FromArgb(5, 8, 6));
-
-                    var lit = new List<PointF[]>(); var ghost = new List<PointF[]>();
-                    for (int i = 0; i < digits.Length; i++)
+                    var r = new Rectangle(0, 0, screen.Width, screen.Height);
+                    int px = 110;
+                    while (px > 40 && Crt.Width(n, px) > r.Width - 40) px -= 10;
+                    Crt.Render(screen, new Crt.Backdrop(r.Width, r.Height, true), r, c =>
                     {
-                        string on = SegmentsOf(digits[i]);
-                        float x0 = i * (W + Gap);
-                        foreach (var seg in "abcdefg")
-                            (on.IndexOf(seg) >= 0 ? lit : ghost).Add(Segment(seg, x0, W, H));
+                        c.Text(n, (r.Width - Crt.WidthF(n, px)) / 2, 22, Crt.Hi, px, 90);
+                        c.Text("scrobbles", (r.Width - Crt.WidthF("scrobbles", 28)) / 2, 114, Crt.Ph, 28, 28);
+                    });
+                    using (var g = Graphics.FromImage(small))
+                    {
+                        g.Clear(Theme.Bg);
+                        g.DrawImage(screen, new Rectangle(8, 8, r.Width, r.Height), r, GraphicsUnit.Pixel);
+                        Theme.Edge(g, new Rectangle(0, 0, W, H), true);
+                        Theme.Edge(g, new Rectangle(7, 7, W - 14, H - 14), false);
                     }
-
-                    // centred, slightly slanted like a real display
-                    float drawnW = total * scale, drawnH = H * scale;
-                    g.TranslateTransform((728 - drawnW) / 2 + drawnH * 0.05f, 150 - drawnH / 2);
-                    using (var slant = new Matrix(1, 0, -0.105f, 1, 0, 0)) g.MultiplyTransform(slant);
-                    g.ScaleTransform(scale, scale);
-                    using (var b = new SolidBrush(Color.FromArgb(15, 42, 26))) foreach (var p in ghost) g.FillPolygon(b, p);
-                    using (var glow = new Pen(Color.FromArgb(50, 70, 255, 142), 5f) { LineJoin = LineJoin.Round })
-                        foreach (var p in lit) g.DrawPolygon(glow, p);
-                    using (var b = new SolidBrush(Color.FromArgb(70, 255, 142))) foreach (var p in lit) g.FillPolygon(b, p);
-                    g.ResetTransform();
-
-                    using (var small = Theme.Mono(17f))
-                    using (var dim = new SolidBrush(Color.FromArgb(59, 110, 74)))
+                    using (var g = Graphics.FromImage(bmp))
                     {
-                        string label = "\u2500\u2500[ SCROBBLES ]\u2500\u2500";
-                        var size = g.MeasureString(label, small);
-                        g.DrawString(label, small, dim, (728 - size.Width) / 2, 150 + drawnH / 2 + 34);
+                        g.InterpolationMode = InterpolationMode.NearestNeighbor;
+                        g.PixelOffsetMode = PixelOffsetMode.Half;
+                        g.DrawImage(small, new Rectangle(0, 0, bmp.Width, bmp.Height), new Rectangle(0, 0, W, H), GraphicsUnit.Pixel);
                     }
                     bmp.Save(path, ImageFormat.Png);
                 }
                 return path;
             }
             catch { return null; }
-        }
-
-        static string SegmentsOf(char d)
-        {
-            switch (d)
-            {
-                case '0': return "abcdef"; case '1': return "bc"; case '2': return "abged"; case '3': return "abgcd";
-                case '4': return "fgbc"; case '5': return "afgcd"; case '6': return "afgedc"; case '7': return "abc";
-                case '8': return "abcdefg"; case '9': return "abcdfg"; default: return "";
-            }
-        }
-
-        // one segment as a six-sided bar: a/g/d across (top, middle, bottom), f/b/e/c upright
-        static PointF[] Segment(char seg, float x0, float w, float h)
-        {
-            const float T = 9, G = 2;
-            float m = h / 2;
-            switch (seg)
-            {
-                case 'a': return Across(x0, w, T / 2, T, G);
-                case 'g': return Across(x0, w, m, T, G);
-                case 'd': return Across(x0, w, h - T / 2, T, G);
-                case 'f': return Upright(x0 + T / 2, T / 2, m, T, G);
-                case 'b': return Upright(x0 + w - T / 2, T / 2, m, T, G);
-                case 'e': return Upright(x0 + T / 2, m, h - T / 2, T, G);
-                default: return Upright(x0 + w - T / 2, m, h - T / 2, T, G);   // 'c'
-            }
-        }
-
-        static PointF[] Across(float x0, float w, float y, float t, float gap)
-        {
-            return new[] { new PointF(x0 + t / 2 + gap, y), new PointF(x0 + t + gap, y - t / 2), new PointF(x0 + w - t - gap, y - t / 2),
-                           new PointF(x0 + w - t / 2 - gap, y), new PointF(x0 + w - t - gap, y + t / 2), new PointF(x0 + t + gap, y + t / 2) };
-        }
-
-        static PointF[] Upright(float x, float y1, float y2, float t, float gap)
-        {
-            return new[] { new PointF(x, y1 + gap), new PointF(x + t / 2, y1 + t / 2 + gap), new PointF(x + t / 2, y2 - t / 2 - gap),
-                           new PointF(x, y2 - gap), new PointF(x - t / 2, y2 - t / 2 - gap), new PointF(x - t / 2, y1 + t / 2 + gap) };
         }
     }
 }

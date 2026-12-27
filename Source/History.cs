@@ -363,115 +363,94 @@ namespace ITunesScrobbler
         }
     }
 
-    // ================================================================ history window
-    class HistoryForm : AsciiForm
+    // ================================================================ history
+    class HistoryForm : AppPage
     {
         readonly Settings st;
-        readonly Action<HistoryEntry> resend;
-        readonly AsciiToggle fAll = new AsciiToggle(), fSent = new AsciiToggle(), fQueued = new AsciiToggle(), fRefused = new AsciiToggle();
-        readonly Label summary = new Label();
+        readonly VRadio[] show;
+        static readonly string[] Filters = { "all", "sent", "queued", "refused" };
+        readonly VButton resendBtn;
         readonly HistoryList list;
+        readonly VScroll bar = new VScroll();
         string filter = "all";
 
-        public HistoryForm(Settings settings, Icon icon, Action<HistoryEntry> resendCb)
+        // columns: time, cover, track, artist, status
+        static readonly int[] Col = { 0, 74, 114, 465, 655, Wd - 17 };
+
+        public HistoryForm(Settings settings, Icon icon, Action<HistoryEntry> resend)
         {
-            st = settings; resend = resendCb;
-            Text = "V's Last.fm Scrobbler // history";
-            Icon = icon;
+            st = settings; Icon = icon;
+            list = new HistoryList(this);
+            Put(list, 0, 25, Wd - 17, 510);
+            Put(bar, Wd - 17, 25, 17, 510);
+            bar.Step = 30;
+            bar.Moved += () => list.Redraw();
 
-            Text_("scrobble history", Theme.Hi, Theme.Mono(13f, FontStyle.Bold));
-            Text_("~$ ./history --last 50", Theme.Dim);
-
-            // filter row: works like radio buttons
-            int x = L;
-            foreach (var pair in new[] { Tuple.Create(fAll, "all"), Tuple.Create(fSent, "sent"), Tuple.Create(fQueued, "queued"), Tuple.Create(fRefused, "refused") })
+            int x = Theme.Width("Show", Font) + 20;
+            Say("Show", 0, 552, x, Theme.Text);
+            show = new VRadio[4];
+            for (int i = 0; i < 4; i++)
             {
-                var t = pair.Item1; string name = pair.Item2;
-                t.Caption = name; t.Checked = name == "all";
-                int w = Theme.Measure("[x] " + name, Font).Width + 18;
-                t.SetBounds(x, y, w, LineH(Font)); x += w + 6;
-                t.Click += (s, e) => { filter = name; foreach (var o in new[] { fAll, fSent, fQueued, fRefused }) o.Checked = o == t; list.Refill(); };
-                Controls.Add(t);
+                string name = Filters[i];
+                var r = show[i] = Put(new VRadio(Title(name) + " 000", i == 0), x, 552);
+                x += r.Width + 18;
+                r.CheckedChanged += (s, e) => { if (!r.Checked) return; filter = name; list.ForgetSeen(); bar.Set(0, 0, 0); list.Refill(); };
             }
-            summary.ForeColor = Theme.Dim; summary.TextAlign = ContentAlignment.MiddleRight; summary.AutoSize = false;
-            summary.SetBounds(x, y, L + Wd - x, LineH(Font)); Controls.Add(summary);
-            y += LineH(Font) + 6;
-
-            int contentW;
-            var inner = ScrollBox(430, out contentW);
-            list = new HistoryList(this) { Width = contentW, Left = 0, Top = 0 };
-            inner.Controls.Add(list);
-            y += 12;
-
-            var resendBtn = new AsciiButton("resend refused", Theme.Bad);
-            var openBtn = new AsciiButton("open on last.fm");
-            var closeBtn = new AsciiButton("close");
-            foreach (var b in new[] { resendBtn, openBtn, closeBtn }) b.Fit(Font);
-            closeBtn.Location = new Point(L + Wd - closeBtn.Width, y);
-            openBtn.Location = new Point(closeBtn.Left - 10 - openBtn.Width, y);
-            resendBtn.Location = new Point(openBtn.Left - 10 - resendBtn.Width, y);
-            resendBtn.Click += (s, e) =>
-            {
-                var refused = History.Recent(200).Where(h => h.Status == "refused").ToList();
-                foreach (var h in refused) resend(h);
-                list.Refill();
-            };
-            openBtn.Click += (s, e) => SettingsForm.OpenUrl(st.UserName != "" ? "https://www.last.fm/user/" + Uri.EscapeDataString(st.UserName) + "/library" : "https://www.last.fm");
-            closeBtn.Click += (s, e) => CloseWindow();
-            Controls.Add(resendBtn); Controls.Add(openBtn); Controls.Add(closeBtn);
-            CancelButton = closeBtn;
-            y += closeBtn.Height + 16;
-            ClientSize = new Size(L * 2 + Wd, y);
+            var open = new VButton("Open on Last.fm");
+            Put(open, Wd - open.Width, 547);
+            open.Click += (s, e) => SettingsForm.OpenUrl(ProfileUrl(st, "/library"));
+            resendBtn = new VButton("Resend refused") { Visible = false };
+            Put(resendBtn, open.Left - 8 - resendBtn.Width, 547);
+            resendBtn.Click += (s, e) => { foreach (var h in History.Recent(200).Where(h => h.Status == "refused").ToList()) resend(h); list.Refill(); };
+            ClientSize = new Size(Wd, 573);
 
             Action changed = () => { try { BeginInvoke((Action)(() => list.Refill())); } catch { } };
+            Action coverReady = () => { try { BeginInvoke((Action)(() => { if (Visible) list.Redraw(); })); } catch { } };
             History.Changed += changed;
-            Action coverReady = () => { try { BeginInvoke((Action)(() => list.Invalidate())); } catch { } };
             Covers.Ready += coverReady;
             FormClosed += (s, e) => { History.Changed -= changed; Covers.Ready -= coverReady; };
             list.Refill();
         }
 
+        static string Title(string s) { return char.ToUpperInvariant(s[0]) + s.Substring(1); }
+
+        protected override void Wheel(int delta) { bar.Wheel(delta); }
+
         public override void TabShown() { list.ForgetSeen(); list.Refill(); }
 
-        internal string Filter { get { return filter; } }
-        internal void SetSummary(string s) { summary.Text = s; }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            string[] heads = { "Time", "", "Track", "Artist", "Status" };
+            for (int i = 0; i < 5; i++)
+            {
+                var r = new Rectangle(Col[i], 0, Col[i + 1] - Col[i], 25);
+                Theme.Box(e.Graphics, r, Theme.Bg, true);
+                Theme.Draw(e.Graphics, heads[i], Font, new Rectangle(r.X + 10, r.Y, r.Width - 12, r.Height), Theme.Text);
+            }
+        }
 
-        // the rows: painted directly (one control), grouped by day
-        class HistoryList : Control
+        // the rows, grouped by day; only what's visible is drawn
+        class HistoryList : CrtBox
         {
             readonly HistoryForm form;
             List<object> rows = new List<object>();   // string = day header, HistoryEntry = row
             // songs from the same album back to back show the cover once: the rows after it get a thin line instead
-            HashSet<HistoryEntry> sameAlbumAbove = new HashSet<HistoryEntry>(), sameAlbumBelow = new HashSet<HistoryEntry>();
-            readonly int RowH, HeadH, ThumbSz;
-            readonly Font letterFont;
+            HashSet<HistoryEntry> above = new HashSet<HistoryEntry>(), below = new HashSet<HistoryEntry>();
+            const int RowH = 30, HeadH = 34, Gap = 5, Thumb = 24;
 
-            // a new scrobble slides in at the top and glows for a moment. Runs ~1.7 s at ~60 fps,
-            // only while this tab is on screen; nothing runs the rest of the time.
+            // a new scrobble slides in at the top and glows for a moment. Runs ~1.7 s, only while this tab
+            // is on screen; nothing runs the rest of the time.
             const double SlideMs = 280, FadeMs = 1400;
             HashSet<string> knownKeys;              // what the list showed last time (null before the first fill)
             HistoryEntry animRow;
             int animY;
             DateTime animStart;
-            readonly System.Windows.Forms.Timer animTimer = new System.Windows.Forms.Timer { Interval = 15 };
+            readonly System.Windows.Forms.Timer animTimer = new System.Windows.Forms.Timer { Interval = 30 };
 
-            public HistoryList(HistoryForm f)
-            {
-                form = f;
-                DoubleBuffered = true; BackColor = Theme.Bg; ForeColor = Theme.Text; Font = f.Font;
-                int textH = Theme.Measure("Ag", Font).Height;
-                HeadH = Math.Max(30, textH + 12);
-                RowH = Math.Max(36, textH + 18);   // room for a cover thumbnail
-                ThumbSz = RowH - 8;
-                letterFont = Theme.Mono(Math.Max(8f, Font.Size - 1f), FontStyle.Bold);
-                animTimer.Tick += (s, e) => AnimTick();
-            }
+            public HistoryList(HistoryForm f) { form = f; animTimer.Tick += (s, e) => AnimTick(); }
 
-            protected override void Dispose(bool disposing)
-            {
-                if (disposing) animTimer.Dispose();
-                base.Dispose(disposing);
-            }
+            protected override void Dispose(bool disposing) { if (disposing) animTimer.Dispose(); base.Dispose(disposing); }
 
             double Elapsed { get { return (DateTime.UtcNow - animStart).TotalMilliseconds; } }
 
@@ -481,14 +460,17 @@ namespace ITunesScrobbler
             int SlideOffset { get { return animRow == null ? 0 : (int)Math.Round(RowH * (1 - Ease(Elapsed / SlideMs))); } }
             double Glow { get { return animRow == null ? 0 : 1 - Math.Max(0, Math.Min(1, (Elapsed - SlideMs) / FadeMs)); } }
 
+            static int HeightOf(object r) { return r is string ? HeadH : RowH; }
+
             void AnimTick()
             {
                 if (animRow == null || !Visible) { StopAnim(); return; }
                 double t = Elapsed;
-                if (t >= SlideMs + FadeMs) { StopAnim(); Invalidate(new Rectangle(0, animY, Width, RowH)); return; }
-                // while sliding the rows below move too; after that only the new row changes colour
-                if (t < SlideMs + 20) Invalidate(new Rectangle(0, animY, Width, Math.Max(RowH, Height - animY)));
-                else Invalidate(new Rectangle(0, animY, Width, RowH));
+                int y = Gap + animY - form.bar.Pos;
+                var strip = new Rectangle(0, y - 20, Width, RowH + 40);
+                if (t >= SlideMs + FadeMs) { StopAnim(); Redraw(strip); }
+                else if (t < SlideMs + 40) Redraw(new Rectangle(0, y - 20, Width, Height));   // the rows below move too
+                else Redraw(strip);                                                         // only the new row changes
             }
 
             void StopAnim() { animTimer.Stop(); animRow = null; }
@@ -496,38 +478,40 @@ namespace ITunesScrobbler
             // opening the tab shows the list as it is, without animating what came in while it was hidden
             public void ForgetSeen() { knownKeys = null; StopAnim(); }
 
-            static Color Mix(Color a, Color b, double k)
-            {
-                return Color.FromArgb((int)(a.R + (b.R - a.R) * k), (int)(a.G + (b.G - a.G) * k), (int)(a.B + (b.B - a.B) * k));
-            }
+            static Color Mix(Color a, Color b, double k) { return Color.FromArgb((int)(a.R + (b.R - a.R) * k), (int)(a.G + (b.G - a.G) * k), (int)(a.B + (b.B - a.B) * k)); }
 
             public void Refill()
             {
                 var all = History.Recent(50);
-                form.SetSummary(all.Count(e => e.Status == "sent") + " sent · " + all.Count(e => e.Status == "queued") + " queued · " + all.Count(e => e.Status == "refused") + " refused");
-                var shown = form.Filter == "all" ? all : all.Where(e => e.Status == form.Filter).ToList();
+                int refused = all.Count(e => e.Status == "refused");
+                int[] n = { all.Count, all.Count(e => e.Status == "sent"), all.Count(e => e.Status == "queued"), refused };
+                int x = form.show[0].Left;
+                for (int i = 0; i < 4; i++) { form.show[i].Caption(Title(Filters[i]) + " " + n[i]); form.show[i].Left = x; x += form.show[i].Width + 18; }
+                form.resendBtn.Visible = refused > 0;
+
+                var shown = form.filter == "all" ? all : all.Where(e => e.Status == form.filter).ToList();
                 rows = new List<object>();
-                sameAlbumAbove = new HashSet<HistoryEntry>(); sameAlbumBelow = new HashSet<HistoryEntry>();
+                above = new HashSet<HistoryEntry>(); below = new HashSet<HistoryEntry>();
                 string lastDay = null;
                 HistoryEntry prev = null;
                 foreach (var e in shown)
                 {
                     var d = e.Local.Date;
-                    string day = d == DateTime.Today ? "today" : d == DateTime.Today.AddDays(-1) ? "yesterday" : d.ToString("ddd d MMM", CultureInfo.InvariantCulture);
+                    string day = d == DateTime.Today ? "today" : d == DateTime.Today.AddDays(-1) ? "yesterday" : d.ToString("ddd d MMM", CultureInfo.InvariantCulture).ToLowerInvariant();
                     if (day != lastDay) { rows.Add(day); lastDay = day; prev = null; }   // a new day shows the cover again
-                    if (prev != null && SameAlbum(prev, e)) { sameAlbumAbove.Add(e); sameAlbumBelow.Add(prev); }
+                    if (prev != null && SameAlbum(prev, e)) { above.Add(e); below.Add(prev); }
                     rows.Add(e);
                     prev = e;
                 }
                 if (rows.Count == 0) rows.Add("nothing here yet");
-                Height = rows.Sum(r => r is string ? HeadH : RowH) + 8;
+                form.bar.Set(rows.Sum(r => HeightOf(r)) + Gap * 2, Height, form.bar.Pos);
 
                 // a scrobble that wasn't there before, at the very top, while you're looking: animate it
                 var keys = new HashSet<string>(all.Select(e => e.Key));
-                var top = rows.OfType<HistoryEntry>().FirstOrDefault();
-                if (knownKeys != null && top != null && !knownKeys.Contains(top.Key) && Visible)
+                var first = rows.OfType<HistoryEntry>().FirstOrDefault();
+                if (knownKeys != null && first != null && !knownKeys.Contains(first.Key) && Visible)
                 {
-                    animRow = top;
+                    animRow = first;
                     animStart = DateTime.UtcNow;
                     animTimer.Start();
                 }
@@ -535,77 +519,85 @@ namespace ITunesScrobbler
                 {
                     // the list was rebuilt mid-animation (e.g. queued -> sent): keep going on the new copy of the row
                     string k = animRow.Key;
-                    animRow = rows.OfType<HistoryEntry>().FirstOrDefault(x => x.Key == k);
+                    animRow = rows.OfType<HistoryEntry>().FirstOrDefault(r => r.Key == k);
                     if (animRow == null) StopAnim();
                 }
                 if (animRow != null)
                 {
                     animY = 0;
-                    foreach (var r in rows) { if (r == (object)animRow) break; animY += r is string ? HeadH : RowH; }
+                    foreach (var r in rows) { if (r == (object)animRow) break; animY += HeightOf(r); }
                 }
                 knownKeys = keys;
-                Invalidate();
+                Redraw();
             }
 
-            protected override void OnPaint(PaintEventArgs pe)
+            protected override void DrawScreen(CrtG g)
             {
-                var g = pe.Graphics;
-                int y = 0, w = Width, off = SlideOffset, shift = 0;
+                int y = Gap - form.bar.Pos, off = SlideOffset, shift = 0;
                 double glow = Glow;
-                var clip = pe.ClipRectangle;
-                var flags = TextFormatFlags.NoPrefix | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine;
-                using (var sep = new Pen(Color.FromArgb(16, 36, 26)))
                 foreach (var r in rows)
                 {
-                    int h = r is string ? HeadH : RowH;
+                    int h = HeightOf(r);
                     if (r == (object)animRow && off > 0)
                     {
                         // the gap opens from the top; the new row slides down into it
-                        var state = g.Save();
-                        g.SetClip(new Rectangle(0, y, w, RowH - off), CombineMode.Intersect);
-                        PaintRow(g, (HistoryEntry)r, y - off, w, flags, sep, glow);
-                        g.Restore(state);
+                        var state = g.G.Save();
+                        g.G.SetClip(new Rectangle(0, y, Width, RowH - off), System.Drawing.Drawing2D.CombineMode.Intersect);
+                        DrawRow(g, (HistoryEntry)r, y - off, glow, false);
+                        g.G.Restore(state);
                         shift = off;   // the rows below are still on their way down
                         y += h; continue;
                     }
                     int dy = y - shift;
-                    if (dy > clip.Bottom) break;
-                    if (dy + h >= clip.Top)
+                    if (dy > g.Clip.Bottom) break;
+                    if (dy + h >= g.Clip.Top)
                     {
                         var head = r as string;
-                        if (head != null) TextRenderer.DrawText(g, Theme.Rule(head, Font, w - 8), Font, new Rectangle(0, dy, w, HeadH), Theme.Hi, flags);
-                        else PaintRow(g, (HistoryEntry)r, dy, w, flags, sep, r == (object)animRow ? glow : 0);
+                        if (head != null) DrawHead(g, head, dy);
+                        else DrawRow(g, (HistoryEntry)r, dy, r == (object)animRow ? glow : 0, true);
                     }
                     y += h;
                 }
             }
 
-            void PaintRow(Graphics g, HistoryEntry e, int y, int w, TextFormatFlags flags, Pen sep, double glow)
+            void DrawHead(CrtG g, string day, int y)
             {
+                g.Text(day, 11, y + 8, Crt.Dim);
+                int i = rows.IndexOf(day), n = 0;
+                while (i >= 0 && ++i < rows.Count && rows[i] is HistoryEntry) n++;
+                if (n == 0) return;
+                string count = n + (n == 1 ? " play" : " plays");
+                int x2 = Width - 11 - Crt.Width(count);
+                g.Text(count, x2, y + 8, Crt.Dim);
+                g.Dots(11 + Crt.Width(day) + 10, x2 - 10, y + 19, 4, 8);
+            }
+
+            void DrawRow(CrtG g, HistoryEntry e, int y, double glow, bool cover)
+            {
+                bool bad = e.Status == "refused";
+                if (glow > 0) g.Fill(new Rectangle(1, y, Width - 2, RowH), Mix(Color.Black, Color.FromArgb(18, 62, 36), glow));
+                const int ty = 4;
+                g.Text(e.Local.ToString("HH:mm"), 11, y + ty, Crt.Dim);
+                var t = new Rectangle(Col[1] + 9, y + 3, Thumb, Thumb);
+                int cx = t.X + Thumb / 2;
+                if (above.Contains(e))
                 {
-                    if (glow > 0) using (var b = new SolidBrush(Mix(Theme.Bg, Color.FromArgb(30, 74, 48), glow))) g.FillRectangle(b, 0, y, w, RowH);
-                    if (e.Status == "refused") using (var b = new SolidBrush(Color.FromArgb(26, 13, 11))) g.FillRectangle(b, 0, y, w, RowH);
-                    string tag = e.Status == "sent" ? "[SENT]" : e.Status == "queued" ? "[QUEUED]" : "[REFUSED]";
-                    Color tagColor = e.Status == "sent" ? Theme.Hi : e.Status == "queued" ? Theme.Warn : Theme.Bad;
-                    int tagW = Theme.Measure("[REFUSED]", Font).Width + 8, timeW = Theme.Measure("00:00", Font).Width + 14;
-                    TextRenderer.DrawText(g, e.Local.ToString("HH:mm"), Font, new Rectangle(2, y, timeW, RowH), Theme.Dim, flags);
-                    var thumbRect = new Rectangle(timeW, y + (RowH - ThumbSz) / 2, ThumbSz, ThumbSz);
-                    if (sameAlbumAbove.Contains(e)) DrawAlbumLine(g, thumbRect, y, sameAlbumBelow.Contains(e));
-                    else
-                    {
-                        DrawCover(g, e, thumbRect);
-                        if (sameAlbumBelow.Contains(e))
-                            using (var p = new Pen(Theme.Line, 2)) g.DrawLine(p, thumbRect.X + thumbRect.Width / 2, thumbRect.Bottom, thumbRect.X + thumbRect.Width / 2, y + RowH);
-                    }
-                    int textX = timeW + ThumbSz + 12;
-                    string text = e.Artist + " - " + e.Track + (e.Status == "refused" && e.Reason != "" ? "  · " + e.Reason : "");
-                    var textColor = e.Status == "refused" ? Theme.Bad : Color.FromArgb(220, 247, 228);
-                    if (glow > 0 && e.Status != "refused") textColor = Mix(textColor, Theme.Hi, glow);
-                    TextRenderer.DrawText(g, text, Font, new Rectangle(textX, y, w - textX - tagW - 8, RowH), textColor,
-                        flags | TextFormatFlags.EndEllipsis);
-                    TextRenderer.DrawText(g, tag, Font, new Rectangle(w - tagW, y, tagW, RowH), tagColor, flags);
-                    g.DrawLine(sep, 0, y + RowH - 1, w, y + RowH - 1);
+                    // "same album as above": a line down from the cover, ending in a dot on the last song of the run
+                    g.Fill(new Rectangle(cx - 1, y, 2, below.Contains(e) ? RowH : RowH / 2), Crt.Line);
+                    g.Fill(new Rectangle(cx - 3, y + RowH / 2 - 3, 6, 6), Crt.Dim);
                 }
+                else
+                {
+                    g.Cover(cover ? Covers.Thumb(e) : null, e.Artist, t, 20);
+                    if (below.Contains(e)) g.Fill(new Rectangle(cx - 1, t.Bottom, 2, y + RowH - t.Bottom), Crt.Line);
+                }
+                int trackW = Col[3] - Col[2] - 14;
+                string track = Crt.Fit(e.Track, trackW);
+                g.Text(track, Col[2] + 11, y + ty, bad ? Crt.Red : Crt.Hi);
+                int used = Crt.Width(track) + 12;
+                if (bad && e.Reason != "" && trackW - used > 50) g.Text(Crt.Fit(e.Reason, trackW - used), Col[2] + 11 + used, y + ty, Crt.Dim);
+                g.Text(Crt.Fit(e.Artist, Col[4] - Col[3] - 14), Col[3] + 11, y + ty, bad ? Crt.Red : Crt.Ph);
+                g.Text(e.Status, Col[4] + 11, y + ty, bad ? Crt.Red : e.Status == "queued" ? Crt.Amber : Mix(Crt.Dim, Crt.Hi, glow));
             }
 
             static bool SameAlbum(HistoryEntry a, HistoryEntry b)
@@ -613,112 +605,66 @@ namespace ITunesScrobbler
                 return a.Album != "" && string.Equals(a.Album, b.Album, StringComparison.OrdinalIgnoreCase)
                     && string.Equals(a.Artist, b.Artist, StringComparison.OrdinalIgnoreCase);
             }
-
-            // "same album as above": a line down from the cover, ending in a small dot on the last song of the run
-            void DrawAlbumLine(Graphics g, Rectangle thumb, int rowY, bool continues)
-            {
-                int cx = thumb.X + thumb.Width / 2, mid = rowY + RowH / 2;
-                using (var p = new Pen(Theme.Line, 2)) g.DrawLine(p, cx, rowY, cx, continues ? rowY + RowH : mid);
-                var oldMode = g.SmoothingMode;
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                using (var b = new SolidBrush(Theme.Dim)) g.FillEllipse(b, cx - 3, mid - 3, 6, 6);
-                g.SmoothingMode = oldMode;
-            }
-
-            // the album cover, or the artist's first letter while it loads / when there's none
-            void DrawCover(Graphics g, HistoryEntry e, Rectangle r)
-            {
-                var img = Covers.Thumb(e);
-                if (img != null)
-                {
-                    var oldMode = g.InterpolationMode;
-                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                    g.DrawImage(img, r);
-                    g.InterpolationMode = oldMode;
-                    g.PixelOffsetMode = PixelOffsetMode.Default;
-                }
-                else
-                {
-                    using (var b = new SolidBrush(Theme.Field)) g.FillRectangle(b, r);
-                    string letter = e.Artist.Length > 0 ? e.Artist.Substring(0, 1).ToUpperInvariant() : "?";
-                    TextRenderer.DrawText(g, letter, letterFont, r, Theme.Dim,
-                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
-                }
-                using (var p = new Pen(Theme.Line)) g.DrawRectangle(p, r.X, r.Y, r.Width - 1, r.Height - 1);
-            }
         }
     }
 
-    // ================================================================ log viewer
-    class LogForm : AsciiForm
+    // ================================================================ log
+    class LogForm : AppPage
     {
         readonly Settings st;
-        readonly AsciiToggle fEvents = new AsciiToggle(), fWarn = new AsciiToggle(), fErr = new AsciiToggle(), fVerbose = new AsciiToggle();
-        readonly TextBox search = new TextBox { BackColor = Theme.Field, ForeColor = Theme.Hi, BorderStyle = BorderStyle.FixedSingle };
-        readonly SyncRichTextBox box = new SyncRichTextBox();
-        TermScrollBar logBar;
-        readonly Label counts = new Label();
+        readonly VCheck fEvents, fWarn, fErr, fVerbose;
+        readonly LcdInput search = new LcdInput("");
+        readonly CrtBox screen = new CrtBox();
+        readonly VScroll bar = new VScroll();
+        readonly PageText counts;
         readonly System.Windows.Forms.Timer poll = new System.Windows.Forms.Timer { Interval = 1500 };
         long lastLength = -1;
         DateTime lastWrite;
 
+        // one line on the screen: a day, or a piece of an entry (Time is empty for the rest of a long entry)
+        class Row { public string Time, Text; public Color C; public bool Day; }
+        List<Row> rows = new List<Row>();
+        string plain = "";                       // what "Copy" copies
+        const int RowH = 24, TextX = 103, ScreenH = 492;
+
         public LogForm(Settings settings, Icon icon)
         {
-            st = settings;
-            Text = "V's Last.fm Scrobbler // log";
-            Icon = icon;
+            st = settings; Icon = icon;
+            Put(screen, 0, 0, Wd - 17, ScreenH);
+            Put(bar, Wd - 17, 0, 17, ScreenH);
+            screen.Content = DrawLog;
+            bar.Step = 1;
+            bar.Moved += () => screen.Redraw();
 
-            Text_("log", Theme.Hi, Theme.Mono(13f, FontStyle.Bold));
+            int y = ScreenH + 12;
+            int x = Theme.Width("Filter", Font) + 10;
+            Say("Filter", 0, y + 4, x, Theme.Text);
+            var diag = new VButton("Write diagnostics"); var copy = new VButton("Copy"); var open = new VButton("Open log file");
+            Put(diag, Wd - diag.Width, y); Put(copy, diag.Left - 8 - copy.Width, y); Put(open, copy.Left - 8 - open.Width, y);
+            Put(search, x, y, open.Left - 10 - x, 26);
+            search.Box.TextChanged += (s, e) => Reload(true);
 
-            int x = L;
-            foreach (var pair in new[] { Tuple.Create(fEvents, "events", Theme.Hi), Tuple.Create(fWarn, "warnings", Theme.Warn), Tuple.Create(fErr, "errors", Theme.Bad), Tuple.Create(fVerbose, "verbose", Theme.Text) })
-            {
-                var t = pair.Item1;
-                t.Caption = pair.Item2; t.Checked = pair.Item2 != "verbose" || st.VerboseLog;
-                int w = Theme.Measure("[x] " + pair.Item2, Font).Width + 18;
-                t.SetBounds(x, y, w, LineH(Font)); x += w + 6;
-                t.Click += (s, e) => Reload(true);
-                Controls.Add(t);
-            }
+            y += 38;
+            fEvents = Put(new VCheck("Events", true), 0, y);
+            fWarn = Put(new VCheck("Warnings", true), fEvents.Right + 22, y);
+            fErr = Put(new VCheck("Errors", true), fWarn.Right + 22, y);
+            fVerbose = Put(new VCheck("Verbose", st.VerboseLog), fErr.Right + 22, y);
             // verbose also switches detailed logging on/off for the app
-            fVerbose.Click += (s, e) => { st.VerboseLog = fVerbose.Checked; Log.VerboseEnabled = st.VerboseLog; st.Save(); };
-            var lab = new Label { Text = "> filter", ForeColor = Theme.Dim, AutoSize = false, UseMnemonic = false };
-            int labW = Theme.Measure("> filter", Font).Width + 8, boxW = 190;
-            lab.SetBounds(L + Wd - boxW - labW, y + 3, labW, LineH(Font)); Controls.Add(lab);
-            search.SetBounds(L + Wd - boxW, y, boxW, LineH(Font));
-            search.TextChanged += (s, e) => Reload(true);
-            Controls.Add(search);
-            y += LineH(Font) + 6;
+            fVerbose.CheckedChanged += (s, e) => { st.VerboseLog = fVerbose.Checked; Log.VerboseEnabled = st.VerboseLog; st.Save(); };
+            foreach (var c in new[] { fEvents, fWarn, fErr, fVerbose }) c.CheckedChanged += (s, e) => Reload(true);
+            counts = Say("", fVerbose.Right + 10, y, Wd - fVerbose.Right - 10, Theme.Muted, true);
+            ClientSize = new Size(Wd, y + 18);
 
-            Text_(Theme.Rule("data\\log.txt", Font, Wd - 4), Theme.Hi);
-
-            box.ReadOnly = true; box.BorderStyle = BorderStyle.None; box.BackColor = Color.FromArgb(3, 5, 4); box.ForeColor = Theme.Text;
-            box.Font = Theme.Mono(9.5f); box.WordWrap = true; box.DetectUrls = false;   // long lines wrap: no sideways scrolling
-            logBar = ScrollText(box, 420);
-            y += 12;
-
-            counts.ForeColor = Theme.Dim; counts.AutoSize = false; counts.UseMnemonic = false;
-            var diag = new AsciiButton("write diagnostics"); var copy = new AsciiButton("copy"); var open = new AsciiButton("open file");
-            foreach (var b in new[] { diag, copy, open }) b.Fit(Font);
-            open.Location = new Point(L + Wd - open.Width, y);
-            copy.Location = new Point(open.Left - 10 - copy.Width, y);
-            diag.Location = new Point(copy.Left - 10 - diag.Width, y);
-            counts.SetBounds(L, y + 6, diag.Left - L - 10, LineH(Font));
             diag.Click += (s, e) => System.Threading.ThreadPool.QueueUserWorkItem(_ => { try { Diag.WriteReport(); BeginInvoke((Action)(() => Reload(true))); } catch { } });
-            copy.Click += (s, e) => { try { if (box.TextLength > 0) Clipboard.SetText(box.Text); } catch { } };
+            copy.Click += (s, e) => { try { if (plain != "") Clipboard.SetText(plain); } catch { } };
             open.Click += (s, e) => { try { Process.Start("notepad.exe", "\"" + Settings.LogPath + "\""); } catch { } };
-            Controls.Add(counts); Controls.Add(diag); Controls.Add(copy); Controls.Add(open);
-            y += open.Height + 16;
-            ClientSize = new Size(L * 2 + Wd, y);
-
             poll.Tick += (s, e) => { if (!IsDisposed && Visible) Reload(false); };   // only while the log tab is showing
             poll.Start();
-            FormClosed += (s, e) => poll.Stop();
-            Reload(true);
+            FormClosed += (s, e) => poll.Dispose();
         }
 
         public override void TabShown() { Reload(true); }
+        protected override void Wheel(int delta) { bar.Wheel(delta); }
 
         // what kind of line is it? (the app writes plain text; this sorts it for colouring)
         static int Kind(string msg)
@@ -756,14 +702,14 @@ namespace ITunesScrobbler
                     else entries.Add(l);
                 }
 
-                string q = search.Text.Trim().ToLowerInvariant();
+                string q = search.Box.Text.Trim().ToLowerInvariant(), lastDay = "";
                 int nWarn = 0, nErr = 0, shown = 0;
-                box.SuspendLayout();
-                box.Clear();
+                var list = new List<Row>();
+                var all = new StringBuilder();
                 foreach (var en in entries)
                 {
-                    string stamp = en.Length > 21 ? en.Substring(0, 19) : "";
-                    string msg = en.Length > 21 ? en.Substring(21) : en;
+                    bool dated = en.Length > 21 && en[4] == '-';
+                    string msg = dated ? en.Substring(21) : en;
                     int k = Kind(msg);
                     if (k == 1) nWarn++;
                     if (k == 2) nErr++;
@@ -773,25 +719,45 @@ namespace ITunesScrobbler
                     if (k == 4 && !fVerbose.Checked) continue;
                     if (q != "" && !en.ToLowerInvariant().Contains(q)) continue;
                     shown++;
-                    Append(stamp + "  ", Theme.Dim);
-                    string prefix = k == 1 ? "! " : k == 2 ? "x " : k == 3 ? "* " : "";
-                    Color c = k == 1 ? Theme.Warn : k == 2 ? Theme.Bad : k == 3 ? Theme.Hi : k == 4 ? Theme.Dim : Theme.Text;
-                    Append(prefix + msg.ToLowerInvariant() + "\n", c);
+                    all.AppendLine(en);
+                    string day = dated ? en.Substring(0, 10) : lastDay, time = dated ? en.Substring(11, 8) : "";
+                    if (day != lastDay) { list.Add(new Row { Day = true, Text = DayName(day) }); lastDay = day; }
+                    Color c = k == 1 ? Crt.Amber : k == 2 ? Crt.Red : k == 3 ? Crt.Hi : k == 4 ? Crt.Dim : Crt.Ph;
+                    foreach (var part in Crt.Wrap(msg, screen.Width - TextX - 18)) { list.Add(new Row { Time = time, Text = part, C = c }); time = ""; }
                 }
-                Append("> █", Theme.Hi);
-                box.SelectionStart = box.TextLength; box.ScrollToCaret();
-                box.ResumeLayout();
-                logBar.Sync();
-                counts.Text = shown + " lines · " + nWarn + (nWarn == 1 ? " warning" : " warnings") + " · " + nErr + (nErr == 1 ? " error" : " errors");
+                bool follow = force || bar.AtEnd;   // stay where you are when you've scrolled up
+                rows = list; plain = all.ToString();
+                int content = rows.Count + 1, visible = (ScreenH - 22) / RowH;
+                bar.Set(content, visible, follow ? content : bar.Pos);
+                counts.Text = shown + (shown == 1 ? " line, " : " lines, ") + nWarn + (nWarn == 1 ? " warning, " : " warnings, ") + nErr + (nErr == 1 ? " error" : " errors");
             }
-            catch (Exception ex) { counts.Text = "couldn't read the log: " + ex.Message; }
+            catch (Exception ex) { counts.Text = "Couldn't read the log: " + ex.Message; }
+            screen.Redraw();
         }
 
-        void Append(string text, Color c)
+        static string DayName(string iso)
         {
-            box.SelectionStart = box.TextLength; box.SelectionLength = 0;
-            box.SelectionColor = c;
-            box.AppendText(text);
+            DateTime d;
+            if (!DateTime.TryParseExact(iso, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out d)) return iso;
+            return d == DateTime.Today ? "today" : d == DateTime.Today.AddDays(-1) ? "yesterday" : d.ToString("ddd d MMM yyyy", CultureInfo.InvariantCulture).ToLowerInvariant();
+        }
+
+        void DrawLog(CrtG g)
+        {
+            int y = 11;
+            for (int i = bar.Pos; i <= rows.Count && y < screen.Height - 14; i++, y += RowH)
+            {
+                if (i == rows.Count) { g.Fill(new Rectangle(18, y + 2, 11, 19), Crt.Ph); break; }   // the cursor, after the last line
+                var r = rows[i];
+                if (r.Day)
+                {
+                    g.Text(r.Text, 18, y + 1, Crt.Dim);
+                    g.Dots(18 + Crt.Width(r.Text) + 10, screen.Width - 18, y + 12, 4, 8);
+                    continue;
+                }
+                g.Text(r.Time, 18, y + 1, Crt.Dim);
+                g.Text(r.Text, TextX, y + 1, r.C);
+            }
         }
     }
 }
